@@ -164,7 +164,7 @@
 
       const value = node('input', 'text-input cond-value');
       value.type = 'text';
-      value.placeholder = '型号 / 品种 / 品牌';
+      value.placeholder = '型号 / 品种';
       value.value = c.value || '';
       value.setAttribute('aria-label', '条件内容');
       value.addEventListener('input', function () { c.value = value.value; saveDraft(); });

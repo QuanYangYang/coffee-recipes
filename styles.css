@@ -203,7 +203,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 
 /* ---------- 生成 ---------- */
 .generate-bar { margin: 4px 0 16px; }
-.preview { border-color: #dcc4a8; }
+.preview { border-color: #dcc4a8; scroll-margin-top: 84px; }
 .preview-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .preview-head .field-label { flex: 0 0 100%; margin-bottom: 0; }
 .preview-head .name-input { flex: 1 1 0; min-width: 0; }

@@ -35,7 +35,7 @@ node tests/engine.test.js      # 规则引擎 20 例
 node tests/search.test.js      # 搜索 11 例
 node tests/storage.test.js     # 存储 10 例
 node tests/ai.test.js          # AI 合并与错误 10 例
-node tests/browser_smoke.js    # Edge headless 冒烟 17 项（含截图）
+node tests/browser_smoke.js    # Edge headless 冒烟 24 项（含图片、ZIP 往返与截图）
 ```
 
 浏览器冒烟会自起静态服务器并调用本机 Edge：
