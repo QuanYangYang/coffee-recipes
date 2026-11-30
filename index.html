@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#3b2418">
+<meta name="description" content="输入咖啡机、磨豆机、豆子与牛奶等条件，生成可执行的咖啡饮品配方；数据只存本机。">
+<title>咖啡配方生成器</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="app-header">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">☕</span>
+    <div class="brand-text">
+      <h1>咖啡配方生成器</h1>
+      <p id="subtitle">把条件变成配方</p>
+    </div>
+  </div>
+  <nav class="header-actions" aria-label="主导航">
+    <button type="button" id="btn-home" class="ghost" aria-label="新建配方">新建</button>
+    <button type="button" id="btn-history" class="ghost">历史 <span id="history-count" class="badge">0</span></button>
+    <button type="button" id="btn-settings" class="ghost icon-only" aria-label="设置">⚙</button>
+  </nav>
+</header>
+
+<main id="app">
+  <!-- 新建 -->
+  <section id="view-composer" class="view" aria-labelledby="composer-title">
+    <h2 id="composer-title" class="sr-only">新建配方</h2>
+    <div class="card hero">
+      <label class="field-label" for="free-text">想喝什么</label>
+      <input id="free-text" class="text-input big-input" type="text" maxlength="120" autocomplete="off"
+             placeholder="例如：冰拿铁、橙C美式、V60 手冲…">
+      <div class="quick-chips" id="quick-chips" aria-label="快速填入"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>条件</h2>
+          <p class="hint">机器、磨豆机、咖啡豆、牛奶…知道的就填，留空也能生成。图片只作备注，不会上传。</p>
+        </div>
+        <button type="button" id="btn-add-cond" class="ghost small">＋ 添加条件</button>
+      </div>
+      <div id="conditions" class="conditions"></div>
+      <datalist id="label-suggestions">
+        <option value="咖啡机"></option>
+        <option value="磨豆机"></option>
+        <option value="咖啡豆"></option>
+        <option value="牛奶"></option>
+        <option value="糖浆"></option>
+        <option value="杯量"></option>
+        <option value="冰热"></option>
+        <option value="浓度"></option>
+        <option value="其他"></option>
+      </datalist>
+    </div>
+
+    <div class="generate-bar">
+      <button type="button" id="btn-generate" class="primary big">生成配方</button>
+    </div>
+
+    <section id="preview" class="card preview hidden" aria-live="polite">
+      <div class="preview-head">
+        <label class="field-label" for="recipe-name">配方名称</label>
+        <input id="recipe-name" class="text-input name-input" type="text" maxlength="80" placeholder="给这杯起个名字">
+        <span id="preview-drink" class="badge"></span>
+      </div>
+      <p id="preview-summary" class="preview-summary"></p>
+      <div id="preview-body"></div>
+      <div class="preview-actions">
+        <button type="button" id="btn-save" class="primary">保存到历史</button>
+        <button type="button" id="btn-ai" class="secondary">AI 润色</button>
+        <button type="button" id="btn-copy" class="ghost">复制文本</button>
+        <button type="button" id="btn-discard" class="ghost danger-text">放弃</button>
+      </div>
+      <p class="hint" id="preview-hint"></p>
+    </section>
+  </section>
+
+  <!-- 历史 -->
+  <section id="view-history" class="view hidden" aria-labelledby="history-title">
+    <div class="section-head">
+      <h2 id="history-title">历史记录</h2>
+      <button type="button" id="btn-new-from-history" class="ghost small">＋ 新建</button>
+    </div>
+    <div class="search-bar">
+      <input id="search-input" class="text-input" type="search" autocomplete="off"
+             placeholder="搜索名称、豆子、步骤、参数…" aria-label="搜索历史配方">
+      <button type="button" id="btn-clear-search" class="ghost small">清空</button>
+    </div>
+    <p id="search-meta" class="hint"></p>
+    <div id="history-list" class="history-list"></div>
+    <div id="history-empty" class="empty hidden">
+      <p>还没有配方。</p>
+      <p class="hint">回到新建，写一句想喝的，点「生成配方」。</p>
+    </div>
+  </section>
+
+  <!-- 详情 -->
+  <section id="view-detail" class="view hidden" aria-labelledby="detail-title">
+    <div class="detail-top">
+      <button type="button" id="btn-back" class="ghost small">← 返回历史</button>
+      <div class="detail-actions">
+        <button type="button" id="btn-detail-edit" class="ghost small">编辑</button>
+        <button type="button" id="btn-detail-delete" class="ghost small danger-text">删除</button>
+      </div>
+    </div>
+    <article id="detail-body" class="card"></article>
+  </section>
+
+  <!-- 设置 -->
+  <section id="view-settings" class="view hidden" aria-labelledby="settings-title">
+    <div class="section-head">
+      <h2 id="settings-title">设置</h2>
+      <button type="button" id="btn-settings-back" class="ghost small">返回</button>
+    </div>
+
+    <div class="card">
+      <h3>生成方式</h3>
+      <p class="hint">本地生成不需要网络、不花钱，也不会把配方发出去；AI 润色可选，失败时仍可用本地结果。</p>
+      <div class="radio-row">
+        <label><input type="radio" name="provider" value="local"> 仅本地</label>
+        <label><input type="radio" name="provider" value="openai-compatible"> AI 润色（OpenAI 兼容）</label>
+      </div>
+      <div id="ai-fields" class="ai-fields">
+        <label class="field-label" for="set-endpoint">接口地址</label>
+        <input id="set-endpoint" class="text-input" type="url" inputmode="url" placeholder="https://api.deepseek.com">
+        <label class="field-label" for="set-model">模型名</label>
+        <input id="set-model" class="text-input" type="text" placeholder="deepseek-chat">
+        <label class="field-label" for="set-key">API Key</label>
+        <div class="key-row">
+          <input id="set-key" class="text-input" type="password" autocomplete="off" placeholder="sk-…">
+          <button type="button" id="btn-toggle-key" class="ghost small">显示</button>
+        </div>
+        <label class="check-row"><input type="checkbox" id="set-include-images"> 润色时附带图片备注文字（图片本身永不上传）</label>
+        <div class="settings-actions">
+          <button type="button" id="btn-test-ai" class="secondary">测试连接</button>
+          <button type="button" id="btn-save-settings" class="primary">保存设置</button>
+        </div>
+        <p id="ai-test-result" class="hint" role="status"></p>
+      </div>
+      <p class="warn-note">API Key 只保存在本机浏览器（localStorage），不加密。共用手机时建议用完清除。</p>
+    </div>
+
+    <div class="card">
+      <h3>数据</h3>
+      <p id="storage-info" class="hint"></p>
+      <div class="settings-actions wrap">
+        <button type="button" id="btn-export-zip" class="secondary">导出全部（ZIP）</button>
+        <button type="button" id="btn-import" class="secondary">导入 ZIP / JSON</button>
+        <button type="button" id="btn-clear-all" class="ghost danger-text">清空全部</button>
+      </div>
+      <p class="hint">导出包含配方与图片；导入默认可选合并或覆盖。数据只存在本机，换手机前记得导出。</p>
+    </div>
+
+    <div class="card about">
+      <h3>关于</h3>
+      <p class="hint">离线 PWA · 无需账号 · 版本 <span id="app-version">1.0.0+20261130-1945</span></p>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<input type="file" id="file-image" accept="image/*" hidden>
+<input type="file" id="file-import" accept=".zip,.json,application/zip,application/json" hidden>
+
+<script src="engine.js" defer></script>
+<script src="search.js" defer></script>
+<script src="storage.js" defer></script>
+<script src="ai.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>
