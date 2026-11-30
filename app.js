@@ -805,9 +805,9 @@
     $('#btn-detail-delete').addEventListener('click', deleteCurrent);
 
     $('#file-image').addEventListener('change', function (e) {
-      const files = e.target.files;
+      const files = Array.prototype.slice.call(e.target.files || []);
       e.target.value = '';
-      if (files && files.length) onPickImages(files);
+      if (files.length) onPickImages(files);
     });
 
     $('#free-text').addEventListener('input', saveDraft);
