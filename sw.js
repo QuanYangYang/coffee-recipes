@@ -1,5 +1,5 @@
 /* 咖啡配方生成器 - Service Worker（应用壳离线缓存） */
-const CACHE = 'coffee-20261130-1945';
+const CACHE = 'coffee-20261130-1948';
 const ASSETS = [
   './',
   './index.html',
