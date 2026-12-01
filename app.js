@@ -1352,6 +1352,13 @@
       input.type = showing ? 'password' : 'text';
       this.textContent = showing ? '显示' : '隐藏';
     });
+    $('#btn-clear-key').addEventListener('click', async function () {
+      $('#set-key').value = '';
+      const next = Object.assign({}, state.settings, { apiKey: '' });
+      state.settings = await Store.saveSettings(next);
+      $('#ai-test-result').textContent = '已清除本机保存的 API Key';
+      refreshSetupBanner();
+    });
     $('#btn-export-zip').addEventListener('click', exportZip);
     $('#btn-import').addEventListener('click', function () { $('#file-import').click(); });
     $('#file-import').addEventListener('change', function (e) {
