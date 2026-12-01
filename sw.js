@@ -1,11 +1,13 @@
 /* 咖啡配方生成器 - Service Worker（应用壳离线缓存） */
-const CACHE = 'coffee-20261130-2004';
+const CACHE = 'coffee-20261201-1426';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
-  './engine.js',
+  './recipe.js',
+  './library.js',
+  './share.js',
   './search.js',
   './storage.js',
   './ai.js',

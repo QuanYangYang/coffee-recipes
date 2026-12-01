@@ -34,8 +34,16 @@
     <div class="card hero">
       <label class="field-label" for="free-text">想喝什么</label>
       <input id="free-text" class="text-input big-input" type="text" maxlength="120" autocomplete="off"
-             placeholder="例如：冰拿铁、橙C美式、V60 手冲…">
+             placeholder="例如：冰拿铁、V60 手冲…">
       <div class="quick-chips" id="quick-chips" aria-label="快速填入"></div>
+    </div>
+
+    <div id="setup-banner" class="card setup-banner hidden" role="status">
+      <div>
+        <strong>生成前需要配置 API</strong>
+        <p class="hint">每次生成都会调用你配置的 OpenAI 兼容接口，按你的账户计费；配方只存本机。</p>
+      </div>
+      <button type="button" id="btn-setup" class="primary small">去设置</button>
     </div>
 
     <div class="card">
@@ -73,10 +81,11 @@
       <p id="preview-summary" class="preview-summary"></p>
       <div id="preview-body"></div>
       <div class="preview-actions">
-        <button type="button" id="btn-save" class="primary">保存到历史</button>
-        <button type="button" id="btn-ai" class="secondary">AI 润色</button>
+        <button type="button" id="btn-done" class="primary">完成</button>
+        <button type="button" id="btn-share-image" class="secondary">生成长图</button>
+        <button type="button" id="btn-regen" class="secondary">重新生成</button>
         <button type="button" id="btn-copy" class="ghost">复制文本</button>
-        <button type="button" id="btn-discard" class="ghost danger-text">放弃</button>
+        <button type="button" id="btn-delete" class="ghost danger-text">删除这杯</button>
       </div>
       <p class="hint" id="preview-hint"></p>
     </section>
@@ -121,29 +130,23 @@
     </div>
 
     <div class="card">
-      <h3>生成方式</h3>
-      <p class="hint">本地生成不需要网络、不花钱，也不会把配方发出去；AI 润色可选，失败时仍可用本地结果。</p>
-      <div class="radio-row">
-        <label><input type="radio" name="provider" value="local"> 仅本地</label>
-        <label><input type="radio" name="provider" value="openai-compatible"> AI 润色（OpenAI 兼容）</label>
+      <h3>API 生成</h3>
+      <p class="hint">配方由你配置的 OpenAI 兼容接口实时生成，按你的账户计费；失败不会生成本地替代配方，也不会保存。推荐 DeepSeek：接口地址 <code>https://api.deepseek.com</code>，模型 <code>deepseek-chat</code>。</p>
+      <label class="field-label" for="set-endpoint">接口地址</label>
+      <input id="set-endpoint" class="text-input" type="url" inputmode="url" placeholder="https://api.deepseek.com">
+      <label class="field-label" for="set-model">模型名</label>
+      <input id="set-model" class="text-input" type="text" placeholder="deepseek-chat">
+      <label class="field-label" for="set-key">API Key</label>
+      <div class="key-row">
+        <input id="set-key" class="text-input" type="password" autocomplete="off" placeholder="sk-…">
+        <button type="button" id="btn-toggle-key" class="ghost small">显示</button>
       </div>
-      <div id="ai-fields" class="ai-fields">
-        <label class="field-label" for="set-endpoint">接口地址</label>
-        <input id="set-endpoint" class="text-input" type="url" inputmode="url" placeholder="https://api.deepseek.com">
-        <label class="field-label" for="set-model">模型名</label>
-        <input id="set-model" class="text-input" type="text" placeholder="deepseek-chat">
-        <label class="field-label" for="set-key">API Key</label>
-        <div class="key-row">
-          <input id="set-key" class="text-input" type="password" autocomplete="off" placeholder="sk-…">
-          <button type="button" id="btn-toggle-key" class="ghost small">显示</button>
-        </div>
-        <label class="check-row"><input type="checkbox" id="set-include-images"> 润色时附带图片备注文字（图片本身永不上传）</label>
-        <div class="settings-actions">
-          <button type="button" id="btn-test-ai" class="secondary">测试连接</button>
-          <button type="button" id="btn-save-settings" class="primary">保存设置</button>
-        </div>
-        <p id="ai-test-result" class="hint" role="status"></p>
+      <div class="settings-actions">
+        <button type="button" id="btn-test-ai" class="secondary">测试连接</button>
+        <button type="button" id="btn-save-settings" class="primary">保存设置</button>
       </div>
+      <p id="ai-test-result" class="hint" role="status"></p>
+      <p class="hint">只发送文字条件和图片备注，图片本身永不上传。</p>
       <p class="warn-note">API Key 只保存在本机浏览器（localStorage），不加密。共用手机时建议用完清除。</p>
     </div>
 
@@ -160,17 +163,36 @@
 
     <div class="card about">
       <h3>关于</h3>
-      <p class="hint">离线 PWA · 无需账号 · 版本 <span id="app-version">1.0.0+20261130-2004</span></p>
+      <p class="hint">API 生成 · 数据只存本机 · 版本 <span id="app-version">2.0.0+20261201-1426</span></p>
     </div>
   </section>
 </main>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<div id="info-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="info-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="info-title">已录入信息</h3>
+      <button type="button" id="btn-info-close" class="icon-btn" aria-label="关闭">×</button>
+    </div>
+    <p id="info-sub" class="hint"></p>
+    <dl id="info-specs" class="info-specs"></dl>
+    <p id="info-notes" class="hint"></p>
+    <label class="check-row"><input type="checkbox" id="info-send" checked> 生成时把以上参数一起发给 AI</label>
+    <div class="modal-actions">
+      <button type="button" id="btn-info-ok" class="primary">用这些信息</button>
+    </div>
+  </div>
+</div>
+
 <input type="file" id="file-image" accept="image/*" hidden>
 <input type="file" id="file-import" accept=".zip,.json,application/zip,application/json" hidden>
 
 <script src="vendor/fflate.umd.js" defer></script>
-<script src="engine.js" defer></script>
+<script src="recipe.js" defer></script>
+<script src="library.js" defer></script>
+<script src="share.js" defer></script>
 <script src="search.js" defer></script>
 <script src="storage.js" defer></script>
 <script src="ai.js" defer></script>

@@ -2,10 +2,12 @@
 (function () {
   'use strict';
 
-  const E = window.CoffeeEngine;
+  const E = window.CoffeeRecipe;
   const S = window.CoffeeSearch;
   const Store = window.CoffeeStorage;
   const AI = window.CoffeeAI;
+  const Lib = window.CoffeeLibrary;
+  const Share = window.CoffeeShare;
 
   const DRAFT_KEY = 'coffee.draft.v1';
   const $ = function (sel) { return document.querySelector(sel); };
@@ -21,8 +23,11 @@
     search: '',
     settings: null,
     imageTarget: null,
+    infoTarget: null,
     conditions: [],
+    generating: false,
     draftTimer: null,
+    saveTimer: null,
     toastTimer: null
   };
 
@@ -60,6 +65,7 @@
     });
     if (name === 'history') refreshHistory();
     if (name === 'settings') { loadSettingsForm(); updateStorageInfo(); }
+    if (name === 'composer') refreshSetupBanner();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -70,6 +76,18 @@
     });
   }
 
+  function ensureConditionRows() {
+    const labels = ['咖啡机', '磨豆机', '咖啡豆', '牛奶'];
+    const have = {};
+    state.conditions.forEach(function (c) { have[c.label] = true; });
+    labels.forEach(function (label) {
+      if (!have[label]) state.conditions.push({ id: uid(), label: label, value: '', images: [] });
+    });
+    if (state.conditions.length < 4) {
+      while (state.conditions.length < 4) state.conditions.push({ id: uid(), label: '', value: '', images: [] });
+    }
+  }
+
   function saveDraft() {
     clearTimeout(state.draftTimer);
     state.draftTimer = setTimeout(function () {
@@ -78,6 +96,7 @@
         conditions: state.conditions.map(function (c) {
           return {
             label: c.label, value: c.value,
+            known: c.known || null,
             images: c.images.map(function (i) { return { name: i.name, caption: i.caption }; })
           };
         })
@@ -103,6 +122,7 @@
           id: uid(),
           label: c.label || '',
           value: c.value || '',
+          known: c.known || null,
           images: (c.images || []).map(function (i) {
             return { dataUrl: '', name: i.name || '', caption: i.caption || '' };
           }).filter(function (i) { return i.caption; })
@@ -111,6 +131,7 @@
     } else {
       state.conditions = defaultConditions();
     }
+    ensureConditionRows();
   }
 
   function renderConditionImages(c, wrap) {
@@ -147,6 +168,66 @@
     });
   }
 
+  function matchedLibrary(c) {
+    return Lib && c.value ? Lib.match(c.value, c.label) : null;
+  }
+
+  function renderInfoButton(c, wrap) {
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    const entry = matchedLibrary(c);
+    if (!entry) {
+      if (c.known) c.known = null;
+      return;
+    }
+    if (c.known && c.known.id !== entry.id) c.known = null;
+    const btn = node('button', 'cond-info', c.known ? '已录入信息 · ' + entry.label : '已录入信息');
+    btn.type = 'button';
+    btn.title = '查看已录入的 ' + entry.label + ' 参数';
+    btn.setAttribute('aria-label', '查看已录入信息：' + entry.label);
+    btn.addEventListener('click', function () { openInfo(c, entry); });
+    wrap.appendChild(btn);
+  }
+
+  function openInfo(c, entry) {
+    state.infoTarget = { c: c, entry: entry };
+    $('#info-title').textContent = entry.label;
+    $('#info-sub').textContent = (c.label || '条件') + ' · 已录入参数（本地）';
+    const dl = $('#info-specs');
+    dl.innerHTML = '';
+    (entry.specs || []).forEach(function (s) {
+      const dt = node('dt', '', s.label);
+      const dd = node('dd', '', s.value);
+      dl.appendChild(dt);
+      dl.appendChild(dd);
+    });
+    $('#info-notes').textContent = entry.notes || '';
+    $('#info-send').checked = !c.known || c.known.enabled !== false;
+    $('#info-modal').classList.remove('hidden');
+  }
+
+  function closeInfo() {
+    $('#info-modal').classList.add('hidden');
+    state.infoTarget = null;
+  }
+
+  function applyInfo() {
+    const target = state.infoTarget;
+    if (!target) { closeInfo(); return; }
+    const entry = target.entry;
+    if ($('#info-send').checked) {
+      target.c.known = {
+        id: entry.id, label: entry.label, kind: entry.kind,
+        specs: entry.specs.slice(), notes: entry.notes || '', enabled: true
+      };
+    } else {
+      target.c.known = null;
+    }
+    closeInfo();
+    renderConditions();
+    saveDraft();
+  }
+
   function renderConditions() {
     const wrap = $('#conditions');
     wrap.innerHTML = '';
@@ -160,14 +241,25 @@
       label.value = c.label || '';
       label.setAttribute('list', 'label-suggestions');
       label.setAttribute('aria-label', '条件名称');
-      label.addEventListener('input', function () { c.label = label.value; saveDraft(); });
+      label.addEventListener('input', function () {
+        c.label = label.value;
+        renderInfoButton(c, info);
+        saveDraft();
+      });
 
       const value = node('input', 'text-input cond-value');
       value.type = 'text';
       value.placeholder = '型号 / 品种';
       value.value = c.value || '';
       value.setAttribute('aria-label', '条件内容');
-      value.addEventListener('input', function () { c.value = value.value; saveDraft(); });
+      value.addEventListener('input', function () {
+        c.value = value.value;
+        renderInfoButton(c, info);
+        saveDraft();
+      });
+
+      const info = node('div', 'cond-info-wrap');
+      renderInfoButton(c, info);
 
       const attach = node('button', 'icon-btn', '📷');
       attach.type = 'button';
@@ -196,6 +288,7 @@
       row.appendChild(value);
       row.appendChild(attach);
       row.appendChild(rm);
+      row.appendChild(info);
       row.appendChild(images);
       wrap.appendChild(row);
     });
@@ -220,6 +313,10 @@
           key: String(c.label || '').trim() || '其他',
           label: String(c.label || '').trim() || '其他',
           value: String(c.value || '').trim(),
+          known: c.known && c.known.enabled !== false ? {
+            id: c.known.id, label: c.known.label, kind: c.known.kind,
+            specs: (c.known.specs || []).slice(), notes: c.known.notes || ''
+          } : null,
           images: c.images.filter(function (i) { return i.dataUrl || i.caption; })
         };
       });
@@ -302,11 +399,83 @@
 
   function renderRecipeBody(container, recipe) {
     container.innerHTML = '';
+
+    const rec = recipe.recommendation || {};
+    if (rec.reason) {
+      const box = node('div', 'rec-box');
+      box.appendChild(node('b', null, rec.suggested ? '推荐这杯：' : '建议：'));
+      box.appendChild(document.createTextNode(rec.reason));
+      container.appendChild(box);
+    }
+
+    const review = recipe.conditionReview || [];
+    if (review.length) {
+      const sec = node('section', 'recipe-section');
+      sec.appendChild(node('h3', null, '条件怎么用'));
+      review.forEach(function (c) {
+        const row = node('div', 'cr-row cr-' + (c.verdict || 'use'));
+        const head = node('div', 'cr-head');
+        head.appendChild(node('b', null, (c.label || '条件') + '：' + (c.value || '')));
+        head.appendChild(node('span', 'cr-verdict', c.verdict === 'drop' ? '建议取消' : (c.verdict === 'adjust' ? '建议调整' : '采用')));
+        row.appendChild(head);
+        if (c.reason) row.appendChild(node('p', 'cr-reason', c.reason));
+        if (c.suggestion) row.appendChild(node('p', 'cr-suggestion', '替代：' + c.suggestion));
+        sec.appendChild(row);
+      });
+      container.appendChild(sec);
+    }
+
+    const knownConds = ((recipe.inputs && recipe.inputs.conditions) || []).filter(function (c) { return c.known; });
+    if (knownConds.length) {
+      const sec = node('section', 'recipe-section');
+      sec.appendChild(node('h3', null, '已录入参数'));
+      knownConds.forEach(function (c) {
+        const box = node('div', 'known-box');
+        box.appendChild(node('b', null, c.known.label));
+        (c.known.specs || []).forEach(function (s) {
+          box.appendChild(node('span', 'known-spec', s.label + ' ' + s.value));
+        });
+        if (c.known.notes) box.appendChild(node('p', 'known-note', c.known.notes));
+        sec.appendChild(box);
+      });
+      container.appendChild(sec);
+    }
+
+    const ms = recipe.machineSettings || [];
+    if (ms.length) {
+      const sec = node('section', 'recipe-section');
+      sec.appendChild(node('h3', null, '机器设置'));
+      const table = node('div', 'ms-table');
+      ms.forEach(function (m) {
+        const row = node('div', 'ms-row');
+        const main = node('div', 'ms-main');
+        main.appendChild(node('span', 'ms-device', m.device || '设备'));
+        main.appendChild(node('span', 'ms-param', m.parameter || '参数'));
+        main.appendChild(node('span', 'ms-value', m.value || ''));
+        row.appendChild(main);
+        if (m.why) row.appendChild(node('p', 'ms-why', '为什么：' + m.why));
+        table.appendChild(row);
+      });
+      sec.appendChild(table);
+      container.appendChild(sec);
+    }
+
     const params = recipe.params || [];
     if (params.length) {
-      const wrap = node('div', 'recipe-params');
-      params.forEach(function (p) { wrap.appendChild(pill(p.label, p.value)); });
-      container.appendChild(wrap);
+      const sec = node('section', 'recipe-section');
+      sec.appendChild(node('h3', null, '参数'));
+      const wrap = node('div', 'param-list');
+      params.forEach(function (p) {
+        const item = node('div', 'param-item');
+        const head = node('div', 'param-head');
+        head.appendChild(node('b', null, p.label || '参数'));
+        head.appendChild(node('span', null, p.value || ''));
+        item.appendChild(head);
+        if (p.why) item.appendChild(node('p', 'param-why', '为什么：' + p.why));
+        wrap.appendChild(item);
+      });
+      sec.appendChild(wrap);
+      container.appendChild(sec);
     }
 
     const steps = recipe.steps || [];
@@ -318,9 +487,25 @@
         const li = node('li');
         li.appendChild(node('span', 'step-title', s.title || ''));
         li.appendChild(node('span', 'step-detail', s.detail || ''));
+        if (s.cue) li.appendChild(node('span', 'step-cue', '看到：' + s.cue));
+        if (s.why) li.appendChild(node('span', 'step-why', '为什么：' + s.why));
         ol.appendChild(li);
       });
       sec.appendChild(ol);
+      container.appendChild(sec);
+    }
+
+    const trouble = recipe.troubleshooting || [];
+    if (trouble.length) {
+      const sec = node('section', 'recipe-section');
+      sec.appendChild(node('h3', null, '如果不对'));
+      trouble.forEach(function (t) {
+        const row = node('div', 'fix-row');
+        row.appendChild(node('b', null, t.problem || '现象'));
+        if (t.cause) row.appendChild(node('p', 'fix-cause', '原因：' + t.cause));
+        if (t.fix) row.appendChild(node('p', 'fix-how', '调整：' + t.fix));
+        sec.appendChild(row);
+      });
       container.appendChild(sec);
     }
 
@@ -372,84 +557,112 @@
     $('#preview-drink').textContent = r.drink ? r.drink.name : '';
     $('#preview-summary').textContent = r.summary || '';
     renderRecipeBody($('#preview-body'), r);
-    $('#btn-save').textContent = state.editingId ? '保存修改' : '保存到历史';
     const hint = [];
-    hint.push(r.ai ? 'AI 已润色（' + r.ai.model + '）' : '本地生成');
-    hint.push('生成后记得命名并保存');
+    if (r.ai) hint.push('由 ' + (r.ai.model || 'API') + ' 生成');
+    hint.push(state.editingId ? '修改会自动保存' : '已自动保存到本机');
     $('#preview-hint').textContent = hint.join(' · ');
   }
 
-  /* ---------------- 生成 / 保存 ---------------- */
-  function onGenerate() {
+  /* ---------------- 生成 / 自动保存 ---------------- */
+  async function onGenerate(overwrite) {
+    if (state.generating) return;
     const input = collectInput();
-    if (!input.freeText && !input.conditions.length) {
-      showToast('先写一句想喝的，或填一个条件', 'error');
-      $('#free-text').focus();
-      return;
-    }
-    try {
-      const recipe = E.generate(input);
-      state.preview = recipe;
-      state.editingId = null;
-      renderPreview();
-      setTimeout(function () {
-        $('#preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 30);
-    } catch (err) {
-      console.error(err);
-      showToast('生成失败：' + (err.message || err), 'error');
-    }
-  }
-
-  async function onSave() {
-    if (!state.preview) return;
-    const name = $('#recipe-name').value.trim();
-    if (!name) { showToast('给这杯起个名字', 'error'); $('#recipe-name').focus(); return; }
-    const now = new Date().toISOString();
-    const rec = Object.assign({}, state.preview, { name: name, updatedAt: now });
-    if (state.editingId) {
-      const old = await Store.get(state.editingId);
-      rec.id = state.editingId;
-      rec.createdAt = old ? old.createdAt : rec.createdAt;
-      if (old && old.ai) rec.ai = rec.ai || old.ai;
-    }
-    rec.contentText = E.contentText(rec);
-    try {
-      await Store.put(rec);
-    } catch (err) {
-      showToast(err.message || '保存失败', 'error');
-      return;
-    }
-    state.preview = rec;
-    state.editingId = rec.id;
-    await refreshHistory();
-    showToast('已保存');
-    showView('history');
-  }
-
-  async function onAI() {
-    if (!state.preview) return;
     const s = state.settings || Store.getSettings();
-    if (s.provider === 'local' || !s.apiKey) {
-      showToast('先到设置里开启 AI 并填写 API Key', 'error');
+    if (!s.apiKey) {
+      showToast('先到设置里填写 API Key', 'error');
       showView('settings');
       return;
     }
-    const btn = $('#btn-ai');
-    btn.disabled = true;
+    const keepId = overwrite && state.preview ? state.preview.id : null;
+    const btn = $('#btn-generate');
     const oldText = btn.textContent;
-    btn.textContent = '润色中…';
+    state.generating = true;
+    btn.disabled = true;
+    btn.textContent = '生成中…';
     try {
-      const refined = await AI.refine(state.preview, s);
-      state.preview = refined;
+      const r = await AI.generate(input, s);
+      if (keepId) {
+        const old = await Store.get(keepId);
+        r.id = keepId;
+        r.createdAt = old ? old.createdAt : r.createdAt;
+      }
+      state.preview = r;
+      state.editingId = keepId || null;
+      const nameInput = $('#recipe-name');
+      if (nameInput) nameInput.value = r.name || '';
+      await persistPreview(false);
       renderPreview();
-      showToast('AI 已润色，记得保存');
+      setTimeout(function () {
+        const el = $('#preview');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 30);
     } catch (err) {
-      showToast(err.message || 'AI 润色失败', 'error');
+      if (err && err.httpStatus) console.warn('[generate]', err.message);
+      else console.error(err);
+      showToast('生成失败：' + (err.message || err), 'error');
     } finally {
+      state.generating = false;
       btn.disabled = false;
       btn.textContent = oldText;
     }
+  }
+
+  async function persistPreview(announce) {
+    const r = state.preview;
+    if (!r) return null;
+    const name = ($('#recipe-name') && $('#recipe-name').value || '').trim() || r.name;
+    if (!name) throw new Error('配方还没有名字');
+    const now = new Date().toISOString();
+    const rec = Object.assign({}, r, { name: name, updatedAt: now });
+    rec.contentText = E.contentText(rec);
+    await Store.put(rec);
+    state.preview = rec;
+    state.editingId = rec.id;
+    await refreshHistory();
+    if (announce) showToast('已保存');
+    return rec;
+  }
+
+  function scheduleNameSave() {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = setTimeout(function () {
+      if (!state.preview || !state.editingId) return;
+      persistPreview(false).catch(function (err) { console.error(err); });
+    }, 500);
+  }
+
+  async function onDone() {
+    if (!state.preview) return;
+    if (!($('#recipe-name').value || '').trim()) {
+      showToast('给这杯起个名字', 'error');
+      $('#recipe-name').focus();
+      return;
+    }
+    try {
+      await persistPreview(false);
+      showToast('已保存到本机');
+      showView('history');
+    } catch (err) {
+      showToast(err.message || '保存失败', 'error');
+    }
+  }
+
+  async function onRegen() {
+    if (!state.preview || state.generating) return;
+    if (!window.confirm('重新生成会用新结果覆盖当前配方，确定吗？')) return;
+    await onGenerate(true);
+  }
+
+  async function onDeletePreview() {
+    if (!state.preview) return;
+    if (!window.confirm('删除「' + (state.preview.name || '这杯') + '」？此操作不可撤销。')) return;
+    if (state.editingId) await Store.remove(state.editingId);
+    state.preview = null;
+    state.editingId = null;
+    $('#preview').classList.add('hidden');
+    await refreshHistory();
+    showToast('已删除');
+    showView('history');
   }
 
   function copyText(text) {
@@ -484,6 +697,18 @@
     a.click();
     document.body.removeChild(a);
     setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  }
+
+  async function shareImage(recipe) {
+    if (!recipe) return;
+    if (!Share) { showToast('长图组件未加载', 'error'); return; }
+    try {
+      await Share.download(recipe);
+      showToast('长图已生成');
+    } catch (err) {
+      console.error(err);
+      showToast('长图生成失败：' + (err.message || err), 'error');
+    }
   }
 
   /* ---------------- 历史 ---------------- */
@@ -559,7 +784,7 @@
     const meta = node('div', 'detail-meta');
     meta.appendChild(node('span', null, formatDate(r.updatedAt || r.createdAt)));
     if (r.drink && r.drink.name) meta.appendChild(node('span', null, r.drink.name));
-    meta.appendChild(node('span', null, r.ai ? 'AI 润色 · ' + (r.ai.model || '') : '本地生成'));
+    meta.appendChild(node('span', null, r.ai ? ('API 生成 · ' + (r.ai.model || '')) : 'API 生成'));
     body.appendChild(meta);
 
     if (r.summary) body.appendChild(node('p', 'preview-summary', r.summary));
@@ -576,6 +801,10 @@
     exp.addEventListener('click', function () {
       downloadBlob(new Blob([E.toText(r)], { type: 'text/plain;charset=utf-8' }), safeName(r.name) + '.txt');
     });
+    const poster = node('button', 'secondary', '生成长图');
+    poster.type = 'button';
+    poster.addEventListener('click', function () { shareImage(r); });
+    actions.appendChild(poster);
     actions.appendChild(copy);
     actions.appendChild(exp);
     body.appendChild(actions);
@@ -595,10 +824,12 @@
           id: uid(),
           label: c.label || c.key || '',
           value: c.value || '',
+          known: c.known || null,
           images: (c.images || []).slice()
         };
       });
     }
+    ensureConditionRows();
     $('#free-text').value = (r.inputs && r.inputs.freeText) || '';
     renderConditions();
     renderPreview();
@@ -625,39 +856,34 @@
   function loadSettingsForm() {
     const s = state.settings || Store.getSettings();
     state.settings = s;
-    $$('input[name="provider"]').forEach(function (r) { r.checked = r.value === s.provider; });
     $('#set-endpoint').value = s.endpoint || '';
     $('#set-model').value = s.model || '';
     $('#set-key').value = s.apiKey || '';
-    $('#set-include-images').checked = !!s.includeImages;
-    toggleAIFields();
     $('#ai-test-result').textContent = '';
   }
 
-  function toggleAIFields() {
-    const provider = (document.querySelector('input[name="provider"]:checked') || {}).value || 'local';
-    $('#ai-fields').classList.toggle('hidden', provider === 'local');
-  }
-
   function formSettings() {
-    const provider = (document.querySelector('input[name="provider"]:checked') || {}).value || 'local';
     return {
-      provider: provider,
+      provider: 'api',
       endpoint: $('#set-endpoint').value.trim() || 'https://api.deepseek.com',
       model: $('#set-model').value.trim() || 'deepseek-chat',
-      apiKey: $('#set-key').value.trim(),
-      includeImages: $('#set-include-images').checked
+      apiKey: $('#set-key').value.trim()
     };
   }
 
   function saveSettingsForm() {
     const s = formSettings();
-    if (s.provider !== 'local') {
-      if (!/^https?:\/\//i.test(s.endpoint)) { showToast('接口地址要以 http:// 或 https:// 开头', 'error'); return; }
-      if (!s.apiKey) { showToast('启用 AI 时必须填写 API Key', 'error'); return; }
-    }
+    if (!/^https?:\/\//i.test(s.endpoint)) { showToast('接口地址要以 http:// 或 https:// 开头', 'error'); return; }
+    if (!s.apiKey) { showToast('必须填写 API Key', 'error'); return; }
     state.settings = Store.saveSettings(s);
+    refreshSetupBanner();
     showToast('设置已保存');
+  }
+
+  function refreshSetupBanner() {
+    const s = state.settings || Store.getSettings();
+    const el = $('#setup-banner');
+    if (el) el.classList.toggle('hidden', !!s.apiKey);
   }
 
   async function testAI() {
@@ -704,7 +930,7 @@
     const recipes = await Store.all();
     if (!recipes.length) { showToast('还没有配方可导出', 'error'); return; }
     const files = {};
-    const data = { app: 'coffee-recipes', version: 1, exportedAt: new Date().toISOString(), recipes: [] };
+    const data = { app: 'coffee-recipes', version: 2, exportedAt: new Date().toISOString(), recipes: [] };
     for (const r of recipes) {
       const copy = JSON.parse(JSON.stringify(r));
       const conds = (copy.inputs && copy.inputs.conditions) || [];
@@ -786,23 +1012,24 @@
     $('#btn-settings-back').addEventListener('click', function () { showView(state.prevView === 'settings' ? 'composer' : state.prevView); });
     $('#btn-new-from-history').addEventListener('click', function () { showView('composer'); });
     $('#btn-add-cond').addEventListener('click', addCondition);
-    $('#btn-generate').addEventListener('click', onGenerate);
-    $('#btn-save').addEventListener('click', onSave);
-    $('#btn-ai').addEventListener('click', onAI);
+    $('#btn-generate').addEventListener('click', function () { onGenerate(false); });
+    $('#btn-setup').addEventListener('click', function () { showView('settings'); });
+    $('#btn-done').addEventListener('click', onDone);
+    $('#btn-share-image').addEventListener('click', function () { shareImage(state.preview); });
+    $('#btn-regen').addEventListener('click', onRegen);
+    $('#btn-delete').addEventListener('click', onDeletePreview);
+    $('#recipe-name').addEventListener('input', scheduleNameSave);
     $('#btn-copy').addEventListener('click', function () {
       if (state.preview) copyText(E.toText(state.preview));
-    });
-    $('#btn-discard').addEventListener('click', function () {
-      if (!state.preview) return;
-      if (!window.confirm('放弃这次生成？已保存的历史不受影响。')) return;
-      state.preview = null;
-      state.editingId = null;
-      $('#preview').classList.add('hidden');
-      showToast('已放弃');
     });
     $('#btn-back').addEventListener('click', function () { showView('history'); });
     $('#btn-detail-edit').addEventListener('click', editCurrent);
     $('#btn-detail-delete').addEventListener('click', deleteCurrent);
+    $('#btn-info-close').addEventListener('click', closeInfo);
+    $('#btn-info-ok').addEventListener('click', applyInfo);
+    $('#info-modal').addEventListener('click', function (e) {
+      if (e.target === $('#info-modal')) closeInfo();
+    });
 
     $('#file-image').addEventListener('change', function (e) {
       const files = Array.prototype.slice.call(e.target.files || []);
@@ -837,7 +1064,6 @@
       $('#search-input').focus();
     });
 
-    $$('input[name="provider"]').forEach(function (r) { r.addEventListener('change', toggleAIFields); });
     $('#btn-save-settings').addEventListener('click', saveSettingsForm);
     $('#btn-test-ai').addEventListener('click', testAI);
     $('#btn-toggle-key').addEventListener('click', function () {
@@ -875,7 +1101,8 @@
     renderConditions();
     bind();
     await refreshHistory();
-    $('#app-version').textContent = E.VERSION || '1.0.0';
+    $('#app-version').textContent = E.VERSION || '2.0.0';
+    refreshSetupBanner();
 
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', function () {

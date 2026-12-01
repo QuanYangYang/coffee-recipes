@@ -167,11 +167,10 @@
 
   /* ---------- 设置（localStorage，不可用时内存） ---------- */
   const DEFAULT_SETTINGS = {
-    provider: 'local',
+    provider: 'api',
     endpoint: 'https://api.deepseek.com',
     model: 'deepseek-chat',
-    apiKey: '',
-    includeImages: false
+    apiKey: ''
   };
   let settingsMemory = null;
 
