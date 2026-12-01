@@ -124,7 +124,7 @@
       { role: 'system', content: T.PROMPT },
       { role: 'user', content: opts.userMessage }
     ];
-    const body = { model: model, messages: messages, temperature: 0.7, max_tokens: MAX_TOKENS };
+    const body = { model: model, messages: messages, temperature: 0.5, max_tokens: MAX_TOKENS };
     if (isReasoning({ model: model })) body.reasoning_effort = 'high';
     let searchFallback = false;
     if (wantsSearch(settings, model)) {

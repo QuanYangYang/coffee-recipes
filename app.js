@@ -14,7 +14,7 @@
   const Table = window.CoffeeTable;
 
   const DRAFT_KEY = 'coffee.draft.v1';
-  const APP_VERSION = '5.1.0';
+  const APP_VERSION = '5.3.0';
   const DEFAULT_ENDPOINT = 'https://api.deepseek.com';
   const DEFAULT_MODEL = 'deepseek-flash';
 
@@ -441,6 +441,25 @@
   }
 
   /* ---------------- 生成 ---------------- */
+
+  /* 本地设备库命中 → 生成时附带的精确参数（去重、保序） */
+  function collectFacts() {
+    const Lib = window.CoffeeLibrary;
+    const facts = [];
+    if (!Lib || typeof Lib.match !== 'function' || typeof Lib.apiText !== 'function') return facts;
+    const seen = Object.create(null);
+    state.cards.forEach(function (c) {
+      const keyword = String((c && c.keyword) || '').trim();
+      const detail = String((c && c.detail) || '').trim();
+      const entry = Lib.match(detail || keyword, keyword);
+      if (!entry) return;
+      const text = Lib.apiText(entry);
+      if (!text || seen[text]) return;
+      seen[text] = true;
+      facts.push(text);
+    });
+    return facts;
+  }
   function mapGenerateError(err) {
     const status = err && err.httpStatus;
     if (status === 401 || status === 403) return 'API Key 不对';
@@ -498,7 +517,7 @@
     state.generating = true;
     if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
     try {
-      const userMessage = Table.buildUserMessage(state.cards);
+      const userMessage = Table.buildUserMessage(state.cards, collectFacts());
       const res = await AI.generate({ settings: state.settings, userMessage: userMessage });
       const text = String((res && res.text) || '');
       let parsed = null;
@@ -1181,7 +1200,7 @@
       const T = window.CoffeeTable;
       return {
         system: T ? T.PROMPT : '',
-        user: T ? T.buildUserMessage(state.cards) : ''
+        user: T ? T.buildUserMessage(state.cards, collectFacts()) : ''
       };
     };
 

@@ -209,7 +209,7 @@
   const MODELS = ['deepseek-flash', 'qwen3.8-flash', 'qwen3.8-max', 'qwen4-max'];
   const DEFAULT_SETTINGS = {
     endpoint: 'https://api.deepseek.com',
-    model: 'deepseek-flash',
+    model: 'qwen4-max',
     apiKey: '',
     searchEnabled: false
   };

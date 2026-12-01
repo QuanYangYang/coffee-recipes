@@ -22,7 +22,7 @@
     '步骤': '加工流程'
   };
 
-  function buildUserMessage(cards) {
+  function buildUserMessage(cards, facts) {
     const list = Array.isArray(cards) ? cards : [];
     const lines = [];
     const seen = Object.create(null);
@@ -40,7 +40,11 @@
       lines.push(line);
     }
     if (!lines.length) return '推荐一杯容易做的饮品。';
-    return '条件：\n' + lines.join('\n');
+    let msg = '条件：\n' + lines.join('\n');
+    // 本地设备库给出的已知参数：非空时附在条件之后，数值以库为准
+    const extra = Array.isArray(facts) ? facts.filter(function (f) { return typeof f === 'string' && f.trim(); }) : [];
+    if (extra.length) msg += '\n\n已知参数（以此为准，不要改写数值）：\n- ' + extra.join('\n- ');
+    return msg;
   }
 
   /* 按未转义的 | 拆单元格；\| 还原为 |；去掉行首行尾的边界管道；每格 trim。 */
