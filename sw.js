@@ -1,5 +1,5 @@
 /* 饮品配方生成 - Service Worker（应用壳离线缓存） */
-const CACHE = 'coffee-20261201-2240';
+const CACHE = 'coffee-20261201-2245';
 const ASSETS = [
   './',
   './index.html',
