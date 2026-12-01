@@ -62,7 +62,7 @@
   function isReasoning(settings) {
     const model = String((settings && settings.model) || '').toLowerCase();
     const endpoint = String((settings && settings.endpoint) || '').toLowerCase();
-    return /reason|thinking|qwq|qwen3\.(5|6|7|8)|qwen4|deepseek-r1/.test(model) ||
+    return /reason|thinking|qwq|qwen3\.(5|6|7|8)|qwen4|deepseek-r1|deepseek-flash|deepseek-v4-pro/.test(model) ||
       /deepseek/.test(endpoint) && /reason/.test(model);
   }
 
@@ -182,19 +182,21 @@
     const url = chatUrl(settings.endpoint);
     if (!url) throw new Error('未配置 API 地址。');
     const reasoning = isReasoning(settings);
+    const model = String(settings.model || '').toLowerCase();
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timeoutMs = options.timeoutMs || (reasoning ? 180000 : 90000);
     const timeout = setTimeout(function () { if (controller) controller.abort(); }, timeoutMs);
     const body = {
-      model: settings.model || 'deepseek-reasoner',
+      model: settings.model || 'deepseek-flash',
       max_tokens: options.maxTokens || (reasoning ? 8192 : 6000),
       messages: messages
     };
     if (!reasoning) {
       body.temperature = options.temperature == null ? 0.4 : options.temperature;
       if (options.jsonMode !== false) body.response_format = { type: 'json_object' };
-    } else if (options.jsonMode === true) {
-      body.response_format = { type: 'json_object' };
+    } else {
+      if (/deepseek-(flash|v4-pro)/.test(model)) body.reasoning_effort = 'high';
+      if (options.jsonMode === true) body.response_format = { type: 'json_object' };
     }
     const headers = { 'Content-Type': 'application/json' };
     if (settings.apiKey) headers.Authorization = 'Bearer ' + settings.apiKey;
@@ -291,7 +293,7 @@
       }
       const data = await res.json().catch(function () { return {}; });
       const first = data && data.data && data.data[0] && data.data[0].id;
-      return { ok: true, model: first || (settings && settings.model) || 'deepseek-reasoner' };
+      return { ok: true, model: first || (settings && settings.model) || 'deepseek-flash' };
     } catch (err) {
       clearTimeout(timeout);
       if (err && err.name === 'AbortError') return { ok: false, error: '连接超时（15 秒）。' };

@@ -18,8 +18,8 @@
   const $$ = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
 
   const PRESETS = {
-    'deepseek-reasoner': { endpoint: 'https://api.deepseek.com', model: 'deepseek-reasoner' },
-    'deepseek-chat': { endpoint: 'https://api.deepseek.com', model: 'deepseek-chat' }
+    'deepseek-flash': { endpoint: 'https://api.deepseek.com', model: 'deepseek-flash' },
+    'deepseek-v4-pro': { endpoint: 'https://api.deepseek.com', model: 'deepseek-v4-pro' }
   };
 
   const state = {
@@ -1119,8 +1119,8 @@
 
   /* ---------------- 设置 ---------------- */
   const PRESET_LABELS = {
-    'deepseek-reasoner': 'DeepSeek · deepseek-reasoner（推理）',
-    'deepseek-chat': 'DeepSeek · deepseek-chat（快速）'
+    'deepseek-flash': 'DeepSeek V4.1 Flash · 推理 high',
+    'deepseek-v4-pro': 'DeepSeek V4 Pro · 推理 high'
   };
 
   function syncPreset() {
@@ -1137,7 +1137,7 @@
     const s = state.settings || Store.getSettings();
     state.settings = s;
     $('#set-endpoint').value = s.endpoint || '';
-    $('#set-model').value = s.model || 'deepseek-reasoner';
+    $('#set-model').value = s.model || 'deepseek-flash';
     $('#set-key').value = s.apiKey || '';
     syncPreset();
     $('#ai-test-result').textContent = '';
@@ -1154,7 +1154,7 @@
     return {
       provider: 'api',
       endpoint: $('#set-endpoint').value.trim() || 'https://api.deepseek.com',
-      model: $('#set-model').value.trim() || 'deepseek-reasoner',
+      model: $('#set-model').value.trim() || 'deepseek-flash',
       apiKey: $('#set-key').value.trim()
     };
   }
@@ -1180,7 +1180,7 @@
     if (!s.apiKey) { out.textContent = '先填写 DeepSeek API Key。'; return; }
     out.textContent = '测试中…';
     const r = await AI.testConnection(s);
-    out.textContent = r.ok ? ('连接成功 · ' + (r.model || 'deepseek-reasoner')) : r.error;
+    out.textContent = r.ok ? ('连接成功 · ' + (r.model || 'deepseek-flash')) : r.error;
   }
 
   async function updateStorageInfo() {

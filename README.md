@@ -5,7 +5,7 @@
 - 线上地址：<https://quanyangyang.github.io/coffee-recipes/>
 - 技术形态：原生 HTML/CSS/JS，无框架、无 CDN、无后端；构建与测试只依赖 Node。
 - 数据：配方、图片、设置全部保存在本机浏览器（IndexedDB + localStorage）。
-- 生成：浏览器直连 DeepSeek OpenAI 兼容接口，默认 `deepseek-reasoner`（推理模型），可切 `deepseek-chat`；**不配置 API Key 不会生成**，没有本地模板兜底。
+- 生成：浏览器直连 DeepSeek OpenAI 兼容接口，默认 `deepseek-flash`（DeepSeek V4.1 Flash，推理等级 high），可切 `deepseek-v4-pro`；**不配置 API Key 不会生成**，没有本地模板兜底。
 
 ## 功能
 
@@ -45,7 +45,7 @@ node tests/library.test.js     # 已录入资料库 13 例
 node tests/search.test.js      # 搜索 11 例
 node tests/storage.test.js     # 存储 10 例
 node tests/engine.test.js      # v1 旧引擎回归 20 例（legacy/，不随应用发布）
-node tests/browser_smoke.js    # Edge headless 冒烟 41 项（mock API、双配方、常用前缀、下拉、分开保存、长图、图片、ZIP）
+node tests/browser_smoke.js    # Edge headless 冒烟 43 项（mock API、双配方、常用前缀、下拉、分开保存、长图、图片、ZIP）
 ```
 
 浏览器冒烟会自起静态服务器并调用本机 Edge：
@@ -88,8 +88,9 @@ deploy/github-pages/    构建产物（可随时重建）
 
 ## 隐私与限制
 
-- API Key 只存本机 `localStorage`，**不加密**；共用手机建议用完清除。每次生成都按你的账户计费。
-- 默认 `deepseek-reasoner`；可切 DeepSeek `deepseek-chat`。推理模型耗时会明显长于普通模型。
+- API Key 只存本机 `localStorage`，**不加密**；设置页提供「清除」按钮，共用手机建议用完即清。每次生成都按你的账户计费。
+- 默认 `deepseek-flash`（V4.1 Flash，`reasoning_effort: high`）；可切 `deepseek-v4-pro`。推理模型耗时会明显长于普通模型。
+- DeepSeek 官方模型 ID 是 `deepseek-flash` / `deepseek-v4-pro`；`deepseek-v4.1-flash` 是模型名，不是 API 参数。
 - 图片二进制只存本机，不参与 AI；只有图片备注文字会随条件发送。
 - 配方由 AI 生成，参数是起点而非绝对标准；不同机器、豆子与奶需要按流速和口味微调。
 - DeepSeek 默认不支持视觉，本项目不宣称能“看”商品图；要读图需换成支持视觉的模型并改造请求。

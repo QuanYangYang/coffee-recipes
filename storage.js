@@ -169,7 +169,7 @@
   const DEFAULT_SETTINGS = {
     provider: 'api',
     endpoint: 'https://api.deepseek.com',
-    model: 'deepseek-reasoner',
+    model: 'deepseek-flash',
     apiKey: ''
   };
   let settingsMemory = null;
@@ -178,7 +178,7 @@
     const out = Object.assign({}, DEFAULT_SETTINGS, s || {});
     delete out.proxyToken;
     if (!out.endpoint || /workers|qianwenaiapi|dashscope|openai/i.test(out.endpoint)) out.endpoint = DEFAULT_SETTINGS.endpoint;
-    if (!out.model || /qwen/i.test(out.model)) out.model = DEFAULT_SETTINGS.model;
+    if (!out.model || /qwen|reasoner|deepseek-chat/i.test(out.model)) out.model = DEFAULT_SETTINGS.model;
     out.provider = 'api';
     return out;
   }
