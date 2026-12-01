@@ -77,7 +77,28 @@
     return { status: res.status, text: text };
   }
 
-  /* 主入口：generate({settings, userMessage}) → Promise<{text, model}> */
+  function readEnvelope(text) {
+    let envelope;
+    try { envelope = JSON.parse(text); } catch (err) { throw new Error('API 返回的不是 JSON。'); }
+    const choice = envelope && envelope.choices && envelope.choices[0];
+    let content = choice && choice.message ? choice.message.content : '';
+    if (typeof content !== 'string') content = '';
+    return { choice: choice, content: content };
+  }
+
+  function emptyError(choice) {
+    const reason = choice && choice.finish_reason;
+    if (reason === 'length') return new Error('模型返回为空：输出被截断（推理占满额度），请重试。');
+    if (reason === 'content_filter') return new Error('模型返回为空：内容被过滤，请调整条件。');
+    return new Error('模型返回为空' + (reason ? '（finish_reason=' + reason + '）' : ''));
+  }
+
+  /* 主入口：generate({settings, userMessage}) → Promise<{text, model}>
+   * 回退阶梯（每级最多重试一次，body 就地修改，不会重复发同一请求体）：
+   * 1. 400 且带 reasoning_effort：删掉重发（兼容不认该参数的端点）
+   * 2. 仍 400 且 max_tokens 偏高：降到 4096 重发（兼容自设上限的中转）
+   * 3. 200 但 content 为空且带 reasoning_effort：删掉重发（推理吃掉额度）
+   */
   async function generate(input) {
     const opts = input || {};
     const settings = opts.settings || {};
@@ -93,42 +114,30 @@
     const conn = { endpoint: endpoint, apiKey: settings.apiKey };
     let r = await post(conn, body);
     if (r.status === 400) {
-      /* 400 时去掉 reasoning_effort 重试一次；仍失败抛出。 */
-      const retryBody = Object.assign({}, body);
-      delete retryBody.reasoning_effort;
-      r = await post(conn, retryBody);
-    }
-    if (!(r.status >= 200 && r.status < 300)) throw httpError(r.status, r.text);
-    let envelope;
-    try { envelope = JSON.parse(r.text); } catch (err) { throw new Error('API 返回的不是 JSON。'); }
-    let choice = envelope && envelope.choices && envelope.choices[0];
-    let content = choice && choice.message ? choice.message.content : '';
-    if (typeof content !== 'string') content = '';
-    if (!content.trim() && body.reasoning_effort) {
-      /* 推理模型可能把 max_tokens 全花在 reasoning 上，content 为空（finish_reason=length）；
-         去掉 reasoning_effort 再要一次，通常能拿到正文。 */
-      const plainBody = Object.assign({}, body);
-      delete plainBody.reasoning_effort;
-      const r2 = await post(conn, plainBody);
-      if (r2.status >= 200 && r2.status < 300) {
-        try {
-          const env2 = JSON.parse(r2.text);
-          const c2 = env2 && env2.choices && env2.choices[0];
-          const text2 = c2 && c2.message ? c2.message.content : '';
-          if (typeof text2 === 'string' && text2.trim()) {
-            return { text: text2.trim(), model: model };
-          }
-          choice = c2 || choice;
-        } catch (err) { /* 保留第一次的 finish_reason 用于报错 */ }
+      const detail = String(r.text || '').toLowerCase();
+      if (/max_tokens|maximum.*token|token.*(limit|exceed)/.test(detail) && body.max_tokens > 4096) {
+        body.max_tokens = 4096;
+        r = await post(conn, body);
+      }
+      if (r.status === 400 && body.reasoning_effort) {
+        delete body.reasoning_effort;
+        r = await post(conn, body);
+      }
+      if (r.status === 400 && body.max_tokens > 4096) {
+        body.max_tokens = 4096;
+        r = await post(conn, body);
       }
     }
-    if (!content.trim()) {
-      const reason = choice && choice.finish_reason;
-      if (reason === 'length') throw new Error('模型返回为空：输出被截断（推理占满额度），请重试。');
-      if (reason === 'content_filter') throw new Error('模型返回为空：内容被过滤，请调整条件。');
-      throw new Error('模型返回为空' + (reason ? '（finish_reason=' + reason + '）' : ''));
+    if (!(r.status >= 200 && r.status < 300)) throw httpError(r.status, r.text);
+    let env = readEnvelope(r.text);
+    if (!env.content.trim() && body.reasoning_effort) {
+      delete body.reasoning_effort;
+      const r2 = await post(conn, body);
+      if (!(r2.status >= 200 && r2.status < 300)) throw httpError(r2.status, r2.text);
+      env = readEnvelope(r2.text);
     }
-    return { text: content.trim(), model: model };
+    if (env.content.trim()) return { text: env.content.trim(), model: model };
+    throw emptyError(env.choice);
   }
 
   async function testConnection(settings) {

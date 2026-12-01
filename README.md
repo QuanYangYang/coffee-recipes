@@ -32,7 +32,7 @@ node tools/serve.js 8080
 
 ```bash
 node tests/table.test.js       # 提示词、条件消息、Markdown 表格解析 16 例
-node tests/ai.test.js          # 请求体、模型参数、空返回重试、401/400/超时 15 例
+node tests/ai.test.js          # 请求体、模型参数、空返回重试、降额回退、401/400/超时 20 例
 node tests/common.test.js      # 常用条件存取、去重、排序、上限、持久化 17 例
 node tests/storage.test.js     # 记录归一、旧记录兼容、设置迁移 18 例
 node tests/recipe.test.js      # v4 配方契约回归 17 例
@@ -53,7 +53,7 @@ node tools/build.js    # mobile/ -> deploy/github-pages/，给 SW 缓存与页�
 node tools/deploy.js   # 用 gh api 更新 QuanYangYang/coffee-recipes 并开启 Pages
 ```
 
-- 构建产物包含 `version.json` 与 `.nojekyll`；`sw.js` 的缓存名会变成 `coffee-<构建号>`，页面底部显示 `5.1.1+<构建号>`。
+- 构建产物包含 `version.json` 与 `.nojekyll`；`sw.js` 的缓存名会变成 `coffee-<构建号>`，页面底部显示 `5.1.2+<构建号>`。
 - 部署走 GitHub API（本机 `git push` 在该环境可能卡住），要求 `gh` 已登录且有 repo 权限。
 - 线上地址：<https://quanyangyang.github.io/coffee-recipes/>。
 
