@@ -885,17 +885,23 @@
     if (e) e.value = s.endpoint || DEFAULT_ENDPOINT;
     const m = $('#model');
     if (m) {
-      if (m.tagName === 'INPUT' || m.tagName === 'SELECT') m.value = DEFAULT_MODEL;
-      else m.textContent = DEFAULT_MODEL;
+      if (m.tagName === 'INPUT' || m.tagName === 'SELECT') m.value = s.model || DEFAULT_MODEL;
+      else m.textContent = s.model || DEFAULT_MODEL;
     }
+    const se = $('#search-enabled');
+    if (se) se.checked = !!(s && s.searchEnabled);
   }
 
   function collectSettingsForm() {
     const k = $('#api-key');
     const e = $('#endpoint');
+    const m = $('#model');
+    const se = $('#search-enabled');
+    const model = String((m && m.value) || '').trim() || DEFAULT_MODEL;
     return {
       endpoint: String((e && e.value) || '').trim().replace(/\/+$/, ''),
-      model: DEFAULT_MODEL,
+      model: model,
+      searchEnabled: !!(se && se.checked),
       apiKey: String((k && k.value) || '').trim()
     };
   }

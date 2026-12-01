@@ -206,10 +206,12 @@
   }
 
   /* ---------- 设置（localStorage，不可用时内存） ---------- */
+  const MODELS = ['deepseek-flash', 'qwen3.8-flash', 'qwen3.8-max', 'qwen4-max'];
   const DEFAULT_SETTINGS = {
     endpoint: 'https://api.deepseek.com',
     model: 'deepseek-flash',
-    apiKey: ''
+    apiKey: '',
+    searchEnabled: false
   };
   let settingsMemory = null;
 
@@ -222,7 +224,9 @@
     let endpoint = String(out.endpoint == null ? '' : out.endpoint).trim().replace(/\/+$/, '');
     if (!/^https?:\/\/[^\s]+$/i.test(endpoint)) endpoint = DEFAULT_SETTINGS.endpoint;
     out.endpoint = endpoint;
-    out.model = DEFAULT_SETTINGS.model; // 模型固定 deepseek-flash
+    out.model = String(out.model == null ? '' : out.model).trim();
+    if (MODELS.indexOf(out.model) < 0) out.model = DEFAULT_SETTINGS.model;
+    out.searchEnabled = out.searchEnabled === true;
     out.apiKey = String(out.apiKey || '');
     return out;
   }
@@ -241,7 +245,7 @@
   }
 
   function saveSettings(patch) {
-    const next = migrateSettings(Object.assign({}, readSettings(), patch || {}));
+    const next = migrateSettings(Object.assign({}, getSettings(), patch || {}));
     try {
       if (typeof localStorage !== 'undefined') localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
       else settingsMemory = next;

@@ -211,6 +211,11 @@ body[data-view="settings"] #settings-btn { color: var(--accent); font-weight: 70
   border: 1px solid var(--line); border-radius: 10px;
 }
 #model[readonly] { background: #f6f1e8; color: var(--muted); }
+#settings-form label.check {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; font-weight: 600; color: var(--ink);
+}
+#search-enabled { width: 18px; height: 18px; accent-color: var(--accent); }
 .settings-actions button, .settings-actions .btn {
   flex: 1 1 auto; min-height: 40px; padding: 0 10px;
   display: inline-flex; align-items: center; justify-content: center;

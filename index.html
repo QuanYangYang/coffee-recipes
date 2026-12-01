@@ -70,7 +70,14 @@
       <label for="endpoint">API 地址</label>
       <input id="endpoint" type="url" inputmode="url" placeholder="https://api.deepseek.com">
       <label for="model">模型</label>
-      <input id="model" type="text" value="deepseek-flash" readonly>
+      <input id="model" type="text" value="deepseek-flash" list="model-options" autocomplete="off">
+      <datalist id="model-options">
+        <option value="deepseek-flash"></option>
+        <option value="qwen3.8-flash"></option>
+        <option value="qwen3.8-max"></option>
+        <option value="qwen4-max"></option>
+      </datalist>
+      <label class="check" for="search-enabled"><input id="search-enabled" type="checkbox"> 联网搜索</label>
       <div class="settings-actions">
         <button type="button" id="test-ai">测试连接</button>
         <button type="button" id="export-zip">导出 ZIP</button>
@@ -79,7 +86,7 @@
       </div>
       <input type="file" id="import-file" accept=".zip,.json,application/zip,application/json" hidden>
     </form>
-    <p class="version-line">版本 <span id="app-version">5.1.2+20261202-0258</span></p>
+    <p class="version-line">版本 <span id="app-version">5.2.0+20261202-0402</span></p>
   </section>
 </main>
 
