@@ -12,6 +12,7 @@
   const DEFAULT_ENDPOINT = 'https://api.deepseek.com';
   const DEFAULT_MODEL = 'deepseek-flash';
   const TIMEOUT_MS = 180000;
+  const MAX_TOKENS = 8192;
 
   /* 浏览器里 table.js 可能晚于 ai.js 加载，调用时再兜底取一次全局。
    * 注意：工厂函数闭包里没有 IIFE 的 root 参数，须用 globalThis 取全局。 */
@@ -87,7 +88,7 @@
       { role: 'system', content: T.PROMPT },
       { role: 'user', content: opts.userMessage }
     ];
-    const body = { model: model, messages: messages, temperature: 0.7, max_tokens: 4096 };
+    const body = { model: model, messages: messages, temperature: 0.7, max_tokens: MAX_TOKENS };
     if (isReasoning({ model: model })) body.reasoning_effort = 'high';
     const conn = { endpoint: endpoint, apiKey: settings.apiKey };
     let r = await post(conn, body);
@@ -100,10 +101,34 @@
     if (!(r.status >= 200 && r.status < 300)) throw httpError(r.status, r.text);
     let envelope;
     try { envelope = JSON.parse(r.text); } catch (err) { throw new Error('API 返回的不是 JSON。'); }
-    const choice = envelope && envelope.choices && envelope.choices[0];
-    const content = choice && choice.message ? choice.message.content : '';
-    if (typeof content !== 'string' || !content.trim()) throw new Error('模型返回为空');
-    return { text: content, model: model };
+    let choice = envelope && envelope.choices && envelope.choices[0];
+    let content = choice && choice.message ? choice.message.content : '';
+    if (typeof content !== 'string') content = '';
+    if (!content.trim() && body.reasoning_effort) {
+      /* 推理模型可能把 max_tokens 全花在 reasoning 上，content 为空（finish_reason=length）；
+         去掉 reasoning_effort 再要一次，通常能拿到正文。 */
+      const plainBody = Object.assign({}, body);
+      delete plainBody.reasoning_effort;
+      const r2 = await post(conn, plainBody);
+      if (r2.status >= 200 && r2.status < 300) {
+        try {
+          const env2 = JSON.parse(r2.text);
+          const c2 = env2 && env2.choices && env2.choices[0];
+          const text2 = c2 && c2.message ? c2.message.content : '';
+          if (typeof text2 === 'string' && text2.trim()) {
+            return { text: text2.trim(), model: model };
+          }
+          choice = c2 || choice;
+        } catch (err) { /* 保留第一次的 finish_reason 用于报错 */ }
+      }
+    }
+    if (!content.trim()) {
+      const reason = choice && choice.finish_reason;
+      if (reason === 'length') throw new Error('模型返回为空：输出被截断（推理占满额度），请重试。');
+      if (reason === 'content_filter') throw new Error('模型返回为空：内容被过滤，请调整条件。');
+      throw new Error('模型返回为空' + (reason ? '（finish_reason=' + reason + '）' : ''));
+    }
+    return { text: content.trim(), model: model };
   }
 
   async function testConnection(settings) {
