@@ -306,7 +306,7 @@
     wrap.innerHTML = '';
     const head = node('div', 'common-head');
     head.appendChild(node('span', 'common-title', '常用条件（缓存前缀）'));
-    head.appendChild(node('span', 'common-count', list.length ? list.length + ' 条' : '空'));
+    head.appendChild(node('span', 'common-count', list.length ? list.length + ' 条' : '0 条'));
     wrap.appendChild(head);
     if (!list.length) {
       wrap.appendChild(node('p', 'hint', '还没有常用条件。填好一行后点「☆ 常用」，之后每次生成都会把它放进固定前缀。'));
