@@ -1,43 +1,38 @@
-/* 咖啡配方生成器 v3 - 页面逻辑（原生 JS，无框架）
- * 条件 = 关键词 + 补充；AI 一次生成主配方与次要配方；两份分开保存。
+/* 饮品配方生成 v5.1 - 页面逻辑（原生 JS，无框架）
+ * 卡片 = 关键词 + 补充（state.cards）；
+ * 提示词与表格解析走 CoffeeTable（table.js）；
+ * 生成走 CoffeeAI.generate({settings, userMessage}) → {text}（markdown 原文）。
  */
 (function () {
   'use strict';
 
   const E = window.CoffeeRecipe;
-  const S = window.CoffeeSearch;
   const Store = window.CoffeeStorage;
   const AI = window.CoffeeAI;
-  const Lib = window.CoffeeLibrary;
   const Share = window.CoffeeShare;
   const Common = window.CoffeeCommon;
+  const Table = window.CoffeeTable;
 
-  const DRAFT_KEY = 'coffee.draft.v3';
-  const OLD_DRAFT_KEY = 'coffee.draft.v1';
+  const DRAFT_KEY = 'coffee.draft.v1';
+  const APP_VERSION = '5.1.0';
+  const DEFAULT_ENDPOINT = 'https://api.deepseek.com';
+  const DEFAULT_MODEL = 'deepseek-flash';
+
   const $ = function (sel) { return document.querySelector(sel); };
-  const $$ = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
-
-  const PRESETS = {
-    'deepseek-flash': { endpoint: 'https://api.deepseek.com', model: 'deepseek-flash' },
-    'deepseek-v4-pro': { endpoint: 'https://api.deepseek.com', model: 'deepseek-v4-pro' }
-  };
 
   const state = {
-    view: 'composer',
-    prevView: 'composer',
-    recipes: [],
-    pair: null,
+    view: 'new',
+    prevView: 'new',
+    cards: [],
+    records: [],
+    suggestIndex: new Map(),
+    result: null,
     current: null,
-    search: '',
     settings: null,
-    imageTarget: null,
-    infoTarget: null,
-    conditions: [],
-    common: [],
     generating: false,
-    savedIds: {},
+    saving: false,
+    genLabel: '生成配方',
     draftTimer: null,
-    saveTimer: null,
     toastTimer: null
   };
 
@@ -50,12 +45,20 @@
     return n;
   }
 
-  function showToast(message, type) {
+  function on(sel, ev, fn) {
+    const el = $(sel);
+    if (el) el.addEventListener(ev, fn);
+    return el;
+  }
+
+  function toast(message, type) {
     const t = $('#toast');
+    if (!t) return;
     t.textContent = message;
-    t.className = 'toast show' + (type === 'error' ? ' error' : '');
+    t.className = type === 'error' ? 'error' : '';
+    t.hidden = false;
     clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(function () { t.className = 'toast'; }, type === 'error' ? 4200 : 2400);
+    state.toastTimer = setTimeout(function () { t.hidden = true; }, type === 'error' ? 4200 : 2400);
   }
 
   function formatDate(iso) {
@@ -66,519 +69,554 @@
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
+  /* 关键词归一：NFKC、去空白、小写 */
   function normKey(value) {
-    return String(value || '').trim().toLowerCase()
-      .replace(/[\u3000\s]+/g, '')
-      .replace(/[，。,.、；;：:！!？?（）()\[\]【】"'“”‘’]/g, '');
+    let s = String(value == null ? '' : value);
+    if (s.normalize) s = s.normalize('NFKC');
+    return s.replace(/\s+/g, '').toLowerCase();
   }
 
+  /* ---------------- 视图 ---------------- */
   function showView(name) {
     if (name !== state.view) state.prevView = state.view;
     state.view = name;
-    ['composer', 'history', 'detail', 'settings'].forEach(function (v) {
+    ['new', 'history', 'detail', 'settings'].forEach(function (v) {
       const el = $('#view-' + v);
-      if (el) el.classList.toggle('hidden', v !== name);
+      if (el) el.hidden = (v !== name);
     });
-    if (name === 'history') refreshHistory();
-    if (name === 'settings') { loadSettingsForm(); updateStorageInfo(); }
-    if (name === 'composer') refreshSetupBanner();
+    if (document.body) document.body.dataset.view = name;
+    if (name === 'history') { renderHistory(); refreshRecords(); }
+    if (name === 'settings') loadSettingsForm();
+    if (name === 'new') refreshSetupLine();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  function roleName(role) { return role === 'secondary' ? '次要配方' : '主配方'; }
+  /* ---------------- 卡片与草稿 ---------------- */
+  function blankCard() { return { id: uid(), keyword: '', detail: '', star: false }; }
 
-  /* ---------------- 条件 ---------------- */
-  function blankCondition(keyword) {
-    return { id: uid(), label: keyword || '', value: '', images: [] };
+  function commonCards() {
+    const items = (Common && typeof Common.load === 'function') ? Common.load() : [];
+    return items.map(function (i) {
+      return { id: uid(), keyword: String(i.label || ''), detail: String(i.value || ''), star: true };
+    });
   }
 
-  function defaultConditions() {
-    return [blankCondition(), blankCondition()];
-  }
-
-  function ensureConditionRows() {
-    if (!state.conditions.length) state.conditions = defaultConditions();
-    while (state.conditions.length < 2) state.conditions.push(blankCondition());
-  }
-
-  function saveDraft() {
+  function scheduleDraft() {
     clearTimeout(state.draftTimer);
-    state.draftTimer = setTimeout(function () {
-      const data = {
-        conditions: state.conditions.map(function (c) {
-          return {
-            label: c.label, value: c.value,
-            known: c.known || null,
-            images: (c.images || []).map(function (i) { return { name: i.name, caption: i.caption }; })
-          };
+    state.draftTimer = setTimeout(saveDraftNow, 150);
+  }
+
+  function saveDraftNow() {
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({
+        cards: state.cards.map(function (c) {
+          return { keyword: c.keyword, detail: c.detail, star: !!c.star };
         })
-      };
-      try { localStorage.setItem(DRAFT_KEY, JSON.stringify(data)); } catch (err) { /* 忽略配额/隐私模式 */ }
-    }, 260);
+      }));
+    } catch (err) { /* 配额/隐私模式忽略 */ }
+  }
+
+  function clearDraft() {
+    try { localStorage.removeItem(DRAFT_KEY); } catch (err) { /* ignore */ }
   }
 
   function loadDraft() {
     let data = null;
     try {
-      const raw = localStorage.getItem(DRAFT_KEY) || localStorage.getItem(OLD_DRAFT_KEY);
+      const raw = localStorage.getItem(DRAFT_KEY);
       if (raw) data = JSON.parse(raw);
     } catch (err) { data = null; }
-    if (!data) { state.conditions = defaultConditions(); return; }
-    if (Array.isArray(data.conditions) && data.conditions.length) {
-      state.conditions = data.conditions.map(function (c) {
+    if (!data) return null;
+    if (Array.isArray(data.cards) && data.cards.length) {
+      return data.cards.map(function (c) {
         return {
           id: uid(),
-          label: c.label || c.keyword || '',
-          value: c.value || c.detail || '',
-          known: c.known || null,
-          images: (c.images || []).map(function (i) {
-            return { dataUrl: '', name: i.name || '', caption: i.caption || '' };
-          }).filter(function (i) { return i.caption; })
+          keyword: String((c && c.keyword) || ''),
+          detail: String((c && c.detail) || ''),
+          star: !!(c && c.star)
         };
       });
-    } else {
-      state.conditions = defaultConditions();
     }
-    // v1 草稿只有一个 freeText：迁移成一条“饮品”条件，避免旧草稿丢失
-    if (data.freeText && String(data.freeText).trim()) {
-      state.conditions.unshift(blankCondition('饮品'));
-      state.conditions[0].value = String(data.freeText).trim();
-    }
-    ensureConditionRows();
-  }
-
-  function renderConditionImages(c, wrap) {
-    wrap.innerHTML = '';
-    (c.images || []).forEach(function (img, index) {
-      const thumb = node('div', 'thumb');
-      if (img.dataUrl) {
-        const im = node('img');
-        im.src = img.dataUrl;
-        im.alt = img.caption || img.name || '商品图片';
-        thumb.appendChild(im);
-      } else {
-        thumb.appendChild(node('div', 'cap', '图片仅本次会话保留'));
-      }
-      const cap = node('input', 'cap');
-      cap.type = 'text';
-      cap.placeholder = '图片备注（可选）';
-      cap.value = img.caption || '';
-      cap.maxLength = 60;
-      cap.addEventListener('input', function () { img.caption = cap.value; saveDraft(); });
-      thumb.appendChild(cap);
-      const rm = node('button', 'rm', '×');
-      rm.type = 'button';
-      rm.title = '移除图片';
-      rm.setAttribute('aria-label', '移除图片');
-      rm.addEventListener('click', function () {
-        c.images.splice(index, 1);
-        renderConditions();
-        saveDraft();
+    // 兼容旧草稿 {conditions:[{label,value}]}：star 按是否已在常用里
+    if (Array.isArray(data.conditions) && data.conditions.length) {
+      const commonSet = {};
+      ((Common && typeof Common.load === 'function') ? Common.load() : []).forEach(function (i) {
+        commonSet[normKey(i.label) + '\u0001' + normKey(i.value)] = 1;
       });
-      thumb.appendChild(rm);
-      wrap.appendChild(thumb);
-    });
+      return data.conditions.map(function (c) {
+        const kw = String((c && (c.label != null ? c.label : c.keyword)) || '');
+        const dt = String((c && (c.value != null ? c.value : c.detail)) || '');
+        return { id: uid(), keyword: kw, detail: dt, star: !!commonSet[normKey(kw) + '\u0001' + normKey(dt)] };
+      });
+    }
+    return null;
   }
 
-  function matchedLibrary(c) {
-    if (!Lib) return null;
-    const text = String(c.value || '').trim() || String(c.label || '').trim();
-    return text ? Lib.match(text, c.label) : null;
-  }
-
-  function renderInfoButton(c, wrap) {
+  function renderCards() {
+    const wrap = $('#cards');
     if (!wrap) return;
     wrap.innerHTML = '';
-    const entry = matchedLibrary(c);
-    if (!entry) {
-      if (c.known) c.known = null;
-      return;
-    }
-    if (c.known && c.known.id !== entry.id) c.known = null;
-    const btn = node('button', 'cond-info', c.known ? '已录入信息 · ' + entry.label : '已录入信息');
-    btn.type = 'button';
-    btn.title = '查看已录入的 ' + entry.label + ' 参数';
-    btn.setAttribute('aria-label', '查看已录入信息：' + entry.label);
-    btn.addEventListener('click', function () { openInfo(c, entry); });
-    wrap.appendChild(btn);
+    state.cards.forEach(function (c) { wrap.appendChild(cardRow(c)); });
   }
 
-  function openInfo(c, entry) {
-    state.infoTarget = { c: c, entry: entry };
-    $('#info-title').textContent = entry.label;
-    $('#info-sub').textContent = (c.label || '条件') + ' · 已录入参数（本地）';
-    const dl = $('#info-specs');
-    dl.innerHTML = '';
-    (entry.specs || []).forEach(function (s) {
-      dl.appendChild(node('dt', '', s.label));
-      dl.appendChild(node('dd', '', s.value));
+  function cardRow(c) {
+    const row = node('div', 'cond-row');
+    row.dataset.id = c.id;
+
+    const kw = node('input', 'cond-keyword');
+    kw.type = 'text';
+    kw.value = c.keyword;
+    kw.placeholder = '关键词';
+    kw.setAttribute('aria-label', '条件关键词');
+
+    const dt = node('input', 'cond-detail');
+    dt.type = 'text';
+    dt.value = c.detail;
+    dt.placeholder = '补充';
+    dt.setAttribute('aria-label', '条件补充');
+
+    const star = node('button', 'cond-star' + (c.star ? ' on' : ''), c.star ? '★' : '☆');
+    star.type = 'button';
+    star.setAttribute('aria-label', '设为常用条件');
+
+    const del = node('button', 'cond-del', '×');
+    del.type = 'button';
+    del.setAttribute('aria-label', '删除这条条件');
+
+    kw.addEventListener('input', function () {
+      c.keyword = kw.value;
+      scheduleDraft();
+      onKeywordInput(c, row);
     });
-    $('#info-notes').textContent = entry.notes || '';
-    $('#info-send').checked = !c.known || c.known.enabled !== false;
-    $('#info-modal').classList.remove('hidden');
-  }
-
-  function closeInfo() {
-    $('#info-modal').classList.add('hidden');
-    state.infoTarget = null;
-  }
-
-  function applyInfo() {
-    const target = state.infoTarget;
-    if (!target) { closeInfo(); return; }
-    const entry = target.entry;
-    if ($('#info-send').checked) {
-      target.c.known = {
-        id: entry.id, label: entry.label, kind: entry.kind,
-        specs: entry.specs.slice(), notes: entry.notes || '', enabled: true
-      };
-    } else {
-      target.c.known = null;
-    }
-    closeInfo();
-    renderConditions();
-    saveDraft();
-  }
-
-  /* 历史里同关键词出现过的补充说明，按次数和最近使用排序 */
-  function detailSuggestions(keyword) {
-    const key = normKey(keyword);
-    if (!key) return [];
-    const map = {};
-    (state.recipes || []).forEach(function (r) {
-      const conds = (r.inputs && r.inputs.conditions) || [];
-      conds.forEach(function (c) {
-        const k = normKey(c.label || c.keyword);
-        if (k !== key) return;
-        const v = String(c.value || c.detail || '').trim();
-        if (!v) return;
-        if (!map[v]) map[v] = { value: v, count: 0, last: 0 };
-        map[v].count += 1;
-        map[v].last = Math.max(map[v].last, Date.parse(r.updatedAt || r.createdAt) || 0);
-      });
+    dt.addEventListener('input', function () {
+      c.detail = dt.value;
+      scheduleDraft();
+      hideSuggestNow(row);
     });
-    return Object.keys(map).map(function (k) { return map[k]; })
-      .sort(function (a, b) { return b.count - a.count || b.last - a.last; })
-      .slice(0, 8);
-  }
-
-  function refreshDetailMenu(c, dom) {
-    const items = detailSuggestions(c.label);
-    dom.menu.innerHTML = '';
-    if (!items.length) {
-      dom.btn.classList.add('hidden');
-      dom.menu.classList.add('hidden');
-      return;
-    }
-    dom.btn.classList.remove('hidden');
-    items.forEach(function (it) {
-      const b = node('button', 'cond-detail-item', it.value);
-      b.type = 'button';
-      b.title = '填入这条历史补充';
-      b.addEventListener('mousedown', function (e) { e.preventDefault(); });
-      b.addEventListener('click', function () {
-        c.value = it.value;
-        dom.input.value = it.value;
-        dom.menu.classList.add('hidden');
-        renderInfoButton(c, dom.info);
-        saveDraft();
-        dom.input.focus();
-      });
-      dom.menu.appendChild(b);
+    dt.addEventListener('focus', function () { maybeShowSuggest(c, row); });
+    dt.addEventListener('blur', function () { hideSuggestLater(row); });
+    star.addEventListener('click', function () {
+      c.star = !c.star;
+      star.textContent = c.star ? '★' : '☆';
+      star.classList.toggle('on', c.star);
+      syncCommon();
+      rebuildSuggestIndex();
+      scheduleDraft();
     });
-  }
-
-  function commonOf(c) {
-    return Common ? Common.has({ label: c.label, value: c.value }) : false;
-  }
-
-  function updateCommonBtn(btn, c) {
-    const active = commonOf(c);
-    btn.textContent = active ? '★ 已常用' : '☆ 常用';
-    btn.classList.toggle('active', active);
-    btn.title = active ? '从常用条件移除（缓存前缀）' : '存为常用条件（放进缓存前缀）';
-  }
-
-  function renderCommon() {
-    const wrap = $('#common-bar');
-    if (!wrap) return;
-    const list = state.common || [];
-    wrap.innerHTML = '';
-    const head = node('div', 'common-head');
-    head.appendChild(node('span', 'common-title', '常用条件（缓存前缀）'));
-    head.appendChild(node('span', 'common-count', list.length ? list.length + ' 条' : '0 条'));
-    wrap.appendChild(head);
-    if (!list.length) {
-      wrap.appendChild(node('p', 'hint', '还没有常用条件。填好一行后点「☆ 常用」，之后每次生成都会把它放进固定前缀。'));
-      return;
-    }
-    const chips = node('div', 'common-chips');
-    list.forEach(function (item) {
-      const chip = node('span', 'common-chip');
-      const label = node('button', 'common-chip-main', (item.label || '补充') + (item.value ? ' · ' + item.value : ''));
-      label.type = 'button';
-      label.title = '填入一个条件';
-      label.addEventListener('click', function () {
-        const exists = state.conditions.find(function (c) {
-          return normKey(c.label) === normKey(item.label) && normKey(c.value) === normKey(item.value);
-        });
-        if (exists) {
-          const row = document.querySelector('.cond-row[data-id="' + exists.id + '"]');
-          const input = row && row.querySelector('.cond-label');
-          if (input) input.focus();
-          return;
-        }
-        const c = blankCondition(item.label);
-        c.value = item.value || '';
-        c.known = item.known || null;
-        state.conditions.push(c);
-        renderConditions();
-        saveDraft();
-      });
-      const rm = node('button', 'common-chip-remove', '×');
-      rm.type = 'button';
-      rm.title = '从常用条件移除';
-      rm.setAttribute('aria-label', '移除常用条件 ' + (item.label || ''));
-      rm.addEventListener('click', function () {
-        state.common = Common.remove(item.id);
-        renderCommon();
-        renderConditions();
-      });
-      chip.appendChild(label);
-      chip.appendChild(rm);
-      chips.appendChild(chip);
+    del.addEventListener('click', function () {
+      state.cards = state.cards.filter(function (x) { return x.id !== c.id; });
+      if (!state.cards.length) state.cards.push(blankCard());
+      renderCards();
+      rebuildSuggestIndex();
+      scheduleDraft();
     });
-    wrap.appendChild(chips);
+
+    row.appendChild(kw);
+    row.appendChild(dt);
+    row.appendChild(star);
+    row.appendChild(del);
+    return row;
   }
 
-  function renderConditions() {
-    const wrap = $('#conditions');
-    wrap.innerHTML = '';
-    state.conditions.forEach(function (c) {
-      const row = node('div', 'cond-row');
-      row.dataset.id = c.id;
-
-      const label = node('input', 'text-input cond-label');
-      label.type = 'text';
-      label.placeholder = '关键词';
-      label.value = c.label || '';
-      label.setAttribute('list', 'label-suggestions');
-      label.setAttribute('aria-label', '条件关键词');
-
-      const detailWrap = node('div', 'cond-detail-wrap');
-      const value = node('input', 'text-input cond-value');
-      value.type = 'text';
-      value.placeholder = '补充';
-      value.value = c.value || '';
-      value.setAttribute('aria-label', '条件补充');
-      const toggle = node('button', 'cond-detail-toggle', '▾');
-      toggle.type = 'button';
-      toggle.title = '从历史记录选择同关键词的补充';
-      toggle.setAttribute('aria-label', '选择历史补充');
-      const menu = node('div', 'cond-detail-menu hidden');
-      detailWrap.appendChild(value);
-      detailWrap.appendChild(toggle);
-      detailWrap.appendChild(menu);
-
-      const info = node('div', 'cond-info-wrap');
-      const dom = { menu: menu, btn: toggle, input: value, info: info };
-      const commonBtn = node('button', 'cond-common');
-      commonBtn.type = 'button';
-      updateCommonBtn(commonBtn, c);
-      commonBtn.addEventListener('click', function () {
-        if (!String(c.label || '').trim() && !String(c.value || '').trim()) {
-          showToast('先填关键词或补充，再存为常用', 'error');
-          return;
-        }
-        const res = Common.toggle({ label: c.label, value: c.value, known: c.known });
-        state.common = res.items;
-        renderCommon();
-        updateCommonBtn(commonBtn, c);
-        showToast(res.active ? '已存为常用条件，会进入缓存前缀' : '已从常用条件移除');
-      });
-
-      label.addEventListener('input', function () {
-        c.label = label.value;
-        refreshDetailMenu(c, dom);
-        renderInfoButton(c, info);
-        updateCommonBtn(commonBtn, c);
-        saveDraft();
-      });
-      value.addEventListener('input', function () {
-        c.value = value.value;
-        renderInfoButton(c, info);
-        updateCommonBtn(commonBtn, c);
-        saveDraft();
-      });
-      toggle.addEventListener('click', function (e) {
-        e.stopPropagation();
-        refreshDetailMenu(c, dom);
-        if (!detailSuggestions(c.label).length) return;
-        const open = !menu.classList.contains('hidden');
-        $$('.cond-detail-menu').forEach(function (m) { m.classList.add('hidden'); });
-        if (!open) menu.classList.remove('hidden');
-      });
-      value.addEventListener('focus', function () {
-        refreshDetailMenu(c, dom);
-        if (detailSuggestions(c.label).length && menu.classList.contains('hidden')) {
-          // 不自动弹出，避免挡住键盘；点右侧 ▾ 才展开
-        }
-      });
-
-      refreshDetailMenu(c, dom);
-      renderInfoButton(c, info);
-
-      const attach = node('button', 'icon-btn', '📷');
-      attach.type = 'button';
-      attach.title = '导入商品图片';
-      attach.setAttribute('aria-label', '为「' + (c.label || '条件') + '」导入商品图片');
-      attach.addEventListener('click', function () {
-        state.imageTarget = c.id;
-        if ((c.images || []).length >= 3) { showToast('每个条件最多 3 张图片', 'error'); return; }
-        $('#file-image').click();
-      });
-
-      const rm = node('button', 'icon-btn', '✕');
-      rm.type = 'button';
-      rm.title = '删除这个条件';
-      rm.setAttribute('aria-label', '删除条件');
-      rm.addEventListener('click', function () {
-        state.conditions = state.conditions.filter(function (x) { return x.id !== c.id; });
-        ensureConditionRows();
-        renderConditions();
-        saveDraft();
-      });
-
-      const images = node('div', 'cond-images');
-      renderConditionImages(c, images);
-
-      const actions = node('div', 'cond-actions');
-      actions.appendChild(commonBtn);
-      actions.appendChild(info);
-
-      row.appendChild(label);
-      row.appendChild(detailWrap);
-      row.appendChild(attach);
-      row.appendChild(rm);
-      row.appendChild(actions);
-      row.appendChild(images);
-      wrap.appendChild(row);
-    });
+  function focusCard(id) {
+    const row = document.querySelector('.cond-row[data-id="' + id + '"]');
+    if (!row) return;
+    const kw = row.querySelector('.cond-keyword');
+    if (kw) kw.focus();
   }
 
-  function addCondition(keyword) {
-    const c = blankCondition(keyword || '');
-    state.conditions.push(c);
-    renderConditions();
-    saveDraft();
-    const rows = $$('.cond-row');
-    const last = rows[rows.length - 1];
-    if (last) {
-      const input = last.querySelector(keyword ? '.cond-value' : '.cond-label');
-      if (input) input.focus();
-    }
+  function syncCommon() {
+    if (!Common || typeof Common.save !== 'function') return;
+    const mapped = state.cards
+      .filter(function (c) { return c.star && (c.keyword.trim() || c.detail.trim()); })
+      .map(function (c) { return { label: c.keyword.trim(), value: c.detail.trim() }; });
+    const uniq = {};
+    mapped.forEach(function (m) { uniq[normKey(m.label) + '\u0001' + normKey(m.value)] = 1; });
+    if (Object.keys(uniq).length > Common.MAX) toast('常用最多 20 条');
+    try { Common.save(mapped); } catch (err) { /* 存储容错 */ }
   }
 
-  function quickAdd(keyword) {
-    const found = state.conditions.find(function (c) { return normKey(c.label) === normKey(keyword); });
-    if (found) {
-      const row = document.querySelector('.cond-row[data-id="' + found.id + '"]');
-      const input = row && row.querySelector('.cond-value');
-      if (input) input.focus();
-      return;
-    }
-    addCondition(keyword);
+  function onNew() {
+    clearDraft();
+    state.cards = commonCards();
+    state.cards.push(blankCard());
+    state.result = null;
+    const sec = $('#result');
+    if (sec) sec.hidden = true;
+    renderCards();
+    rebuildSuggestIndex();
+    showView('new');
   }
 
-  function collectInput() {
-    const conditions = state.conditions
-      .filter(function (c) { return String(c.label || '').trim() || String(c.value || '').trim(); })
-      .map(function (c) {
-        return {
-          key: String(c.label || '').trim() || '补充',
-          label: String(c.label || '').trim() || '补充',
-          value: String(c.value || '').trim(),
-          known: c.known && c.known.enabled !== false ? {
-            id: c.known.id, label: c.known.label, kind: c.known.kind,
-            specs: (c.known.specs || []).slice(), notes: c.known.notes || ''
-          } : null,
-          images: (c.images || []).filter(function (i) { return i.dataUrl || i.caption; })
-        };
-      });
-    return { conditions: conditions, common: (state.common || []).slice() };
-  }
-
-  /* ---------------- 图片 ---------------- */
-  function compressImage(file) {
-    return new Promise(function (resolve, reject) {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = function () {
-        try {
-          const max = 1280;
-          let w = img.naturalWidth || img.width;
-          let h = img.naturalHeight || img.height;
-          if (!w || !h) throw new Error('图片尺寸无效');
-          if (w > max || h > max) {
-            const scale = max / Math.max(w, h);
-            w = Math.round(w * scale);
-            h = Math.round(h * scale);
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-          URL.revokeObjectURL(url);
-          resolve({ dataUrl: dataUrl, name: file.name || '图片', caption: '' });
-        } catch (err) {
-          URL.revokeObjectURL(url);
-          reject(err);
-        }
-      };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
-      img.src = url;
-    });
-  }
-
-  async function onPickImages(files) {
-    const target = state.conditions.find(function (c) { return c.id === state.imageTarget; });
-    if (!target) return;
-    target.images = target.images || [];
-    const room = 3 - target.images.length;
-    if (room <= 0) { showToast('每个条件最多 3 张图片', 'error'); return; }
-    const list = Array.prototype.slice.call(files, 0, room);
-    for (const file of list) {
-      if (!/^image\//.test(file.type)) { showToast('请选择图片文件', 'error'); continue; }
-      if (file.size > 8 * 1024 * 1024) { showToast('单张图片请小于 8MB', 'error'); continue; }
-      try {
-        target.images.push(await compressImage(file));
-      } catch (err) {
-        showToast(err.message || '图片处理失败', 'error');
-      }
-    }
-    renderConditions();
-    saveDraft();
-  }
-
-  /* ---------------- 配方渲染 ---------------- */
-  function collectImages(recipe) {
+  /* ---------------- 同关键词补充建议 ---------------- */
+  function recordPairs(r) {
     const out = [];
-    const conds = (recipe.inputs && recipe.inputs.conditions) || [];
+    const push = function (kw, dt) { out.push({ keyword: String(kw || ''), detail: String(dt || '') }); };
+    if (Array.isArray(r.conditions)) {
+      r.conditions.forEach(function (c) {
+        if (c) push(c.keyword != null ? c.keyword : c.label, c.detail != null ? c.detail : c.value);
+      });
+    }
+    const rec = r.recipe || (r.inputs ? r : null);
+    const conds = (rec && rec.inputs && Array.isArray(rec.inputs.conditions)) ? rec.inputs.conditions : [];
     conds.forEach(function (c) {
-      (c.images || []).forEach(function (img) {
-        if (img && (img.dataUrl || img.caption)) out.push(img);
+      if (c) push(c.label != null ? c.label : c.keyword, c.value != null ? c.value : c.detail);
+    });
+    return out;
+  }
+
+  function rebuildSuggestIndex() {
+    const idx = new Map();
+    const add = function (keyword, detail, at) {
+      const nk = normKey(keyword);
+      const dv = String(detail == null ? '' : detail).trim();
+      if (!nk || !dv) return;
+      const dn = normKey(dv);
+      let bucket = idx.get(nk);
+      if (!bucket) { bucket = []; idx.set(nk, bucket); }
+      let entry = null;
+      for (const x of bucket) { if (x.dn === dn) { entry = x; break; } }
+      if (!entry) { entry = { dn: dn, detail: dv, count: 0, last: '' }; bucket.push(entry); }
+      entry.count++;
+      const t = String(at || '');
+      if (t > entry.last) entry.last = t;
+    };
+    state.records.forEach(function (r) {
+      const at = r.updatedAt || r.createdAt || '';
+      recordPairs(r).forEach(function (p) { add(p.keyword, p.detail, at); });
+    });
+    state.cards.forEach(function (c) {
+      if (c.star) add(c.keyword, c.detail, '');
+    });
+    state.suggestIndex = idx;
+  }
+
+  function suggestFor(keyword, currentDetail) {
+    const nk = normKey(keyword);
+    if (!nk) return [];
+    const bucket = state.suggestIndex.get(nk);
+    if (!bucket || !bucket.length) return [];
+    const cur = normKey(currentDetail);
+    return bucket
+      .filter(function (x) { return x.dn !== cur; })
+      .sort(function (a, b) {
+        if (b.count !== a.count) return b.count - a.count;
+        if (a.last !== b.last) return a.last < b.last ? 1 : -1;
+        return 0;
+      })
+      .slice(0, 3);
+  }
+
+  function onKeywordInput(c, row) {
+    hideSuggestNow(row);
+    const cands = suggestFor(c.keyword, c.detail);
+    if (!cands.length) return;
+    if (cands.length === 1) {
+      if (!String(c.detail || '').trim()) {
+        c.detail = cands[0].detail;
+        const dt = row.querySelector('.cond-detail');
+        if (dt) dt.value = c.detail;
+        scheduleDraft();
+      }
+      return;
+    }
+    const dt = row.querySelector('.cond-detail');
+    if (dt && document.activeElement === dt) showSuggest(c, row, cands);
+  }
+
+  function maybeShowSuggest(c, row) {
+    const cands = suggestFor(c.keyword, c.detail);
+    if (cands.length < 2) { hideSuggestNow(row); return; }
+    showSuggest(c, row, cands);
+  }
+
+  function showSuggest(c, row, cands) {
+    hideSuggestNow(row);
+    const box = node('div', 'suggest');
+    cands.forEach(function (cand) {
+      const item = node('button', 'suggest-item', cand.detail);
+      item.type = 'button';
+      item.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      item.addEventListener('click', function () {
+        c.detail = cand.detail;
+        const dt = row.querySelector('.cond-detail');
+        if (dt) dt.value = c.detail;
+        scheduleDraft();
+        hideSuggestNow(row);
+      });
+      box.appendChild(item);
+    });
+    row.appendChild(box);
+  }
+
+  function hideSuggestNow(row) {
+    if (!row) return;
+    clearTimeout(row._hideTimer);
+    const s = row.querySelector('.suggest');
+    if (s && s.parentNode) s.parentNode.removeChild(s);
+  }
+
+  function hideSuggestLater(row) {
+    if (!row) return;
+    clearTimeout(row._hideTimer);
+    row._hideTimer = setTimeout(function () { hideSuggestNow(row); }, 200);
+  }
+
+  /* ---------------- 表格渲染 ---------------- */
+  function cellText(v) { return String(v == null ? '' : v); }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
+    });
+  }
+
+  /* parse 结果 → 四列行数组；失败返回 null */
+  function parsedRows(parsed) {
+    if (!parsed) return null;
+    let rows = null;
+    if (Array.isArray(parsed)) rows = parsed;
+    else if (Array.isArray(parsed.rows)) rows = parsed.rows;
+    if (!rows || !rows.length) return null;
+    const out = [];
+    rows.forEach(function (r) {
+      if (Array.isArray(r)) {
+        out.push([cellText(r[0]), cellText(r[1]), cellText(r[2]), cellText(r[3])]);
+      } else if (r && typeof r === 'object') {
+        out.push([
+          cellText(r.stage != null ? r.stage : (r.segment != null ? r.segment : (r.section != null ? r.section : (r.step != null ? r.step : '')))),
+          cellText(r.item != null ? r.item : (r.name != null ? r.name : (r.label != null ? r.label : ''))),
+          cellText(r.setting != null ? r.setting : (r.value != null ? r.value : (r.param != null ? r.param : ''))),
+          cellText(r.note != null ? r.note : (r.why != null ? r.why : (r.detail != null ? r.detail : '')))
+        ]);
+      }
+    });
+    return out.length ? out : null;
+  }
+
+  function parsedTitle(parsed) {
+    if (!parsed || Array.isArray(parsed)) return '';
+    return String(parsed.title || parsed.name || '');
+  }
+
+  /* 四列表格；同环节连续行合并首列 rowspan；文本转义；外层 .table-wrap */
+  function tableHtml(rows) {
+    const html = ['<div class="table-wrap"><table class="recipe-table"><tbody>'];
+    let i = 0;
+    while (i < rows.length) {
+      const seg = cellText(rows[i][0]);
+      let span = 1;
+      while (i + span < rows.length && cellText(rows[i + span][0]) === seg) span++;
+      for (let k = 0; k < span; k++) {
+        const r = rows[i + k];
+        html.push('<tr>');
+        if (k === 0) html.push('<td rowspan="' + span + '">' + esc(seg) + '</td>');
+        html.push('<td>' + esc(r[1]) + '</td><td>' + esc(r[2]) + '</td><td>' + esc(r[3]) + '</td>');
+        html.push('</tr>');
+      }
+      i += span;
+    }
+    html.push('</tbody></table></div>');
+    return html.join('');
+  }
+
+  function condSummary(conditions) {
+    return (conditions || [])
+      .map(function (c) {
+        const kw = String((c && (c.keyword != null ? c.keyword : c.label)) || '').trim();
+        const dt = String((c && (c.detail != null ? c.detail : c.value)) || '').trim();
+        if (!kw && !dt) return '';
+        return kw + (dt ? '：' + dt : '');
+      })
+      .filter(Boolean)
+      .join('；');
+  }
+
+  function recordSummary(r) { return condSummary(recordPairs(r)); }
+
+  function nonEmptyCards() {
+    return state.cards.filter(function (c) {
+      return String(c.keyword || '').trim() || String(c.detail || '').trim();
+    });
+  }
+
+  /* ---------------- 生成 ---------------- */
+  function mapGenerateError(err) {
+    const status = err && err.httpStatus;
+    if (status === 401 || status === 403) return 'API Key 不对';
+    const msg = String((err && err.message) || err || '');
+    if (/HTTP\s*(401|403)/i.test(msg)) return 'API Key 不对';
+    if ((err && err.name === 'AbortError') || /abort|timeout|超时/i.test(msg)) return '超时，重试';
+    return msg || '生成失败';
+  }
+
+  function renderResult(text, parsed) {
+    const rows = parsedRows(parsed);
+    const cards = nonEmptyCards();
+    state.result = {
+      text: text,
+      rows: rows,
+      title: parsedTitle(parsed),
+      conditions: cards.map(function (c) {
+        return { keyword: String(c.keyword || '').trim(), detail: String(c.detail || '').trim() };
+      }),
+      id: null
+    };
+    const tEl = $('#result-title');
+    if (tEl) {
+      if (tEl.tagName === 'INPUT' || tEl.tagName === 'TEXTAREA') tEl.value = state.result.title;
+      else tEl.textContent = state.result.title;
+    }
+    const cEl = $('#result-cond');
+    if (cEl) cEl.textContent = condSummary(state.result.conditions);
+    const body = $('#result-body');
+    const raw = $('#result-raw');
+    if (rows) {
+      if (body) { body.innerHTML = tableHtml(rows); body.hidden = false; }
+      if (raw) raw.hidden = true;
+    } else {
+      if (body) { body.innerHTML = ''; body.hidden = true; }
+      if (raw) { raw.textContent = text; raw.hidden = false; }
+      toast('格式没对齐，已显示原文', 'error');
+    }
+    const sec = $('#result');
+    if (sec) {
+      sec.hidden = false;
+      if (sec.scrollIntoView) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  async function onGenerate() {
+    if (state.generating) return;
+    if (!nonEmptyCards().length) { toast('先填一个条件'); return; }
+    if (!state.settings || !state.settings.apiKey) {
+      refreshSetupLine();
+      showView('settings');
+      return;
+    }
+    const btn = $('#generate');
+    state.generating = true;
+    if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
+    try {
+      const userMessage = Table.buildUserMessage(state.cards);
+      const res = await AI.generate({ settings: state.settings, userMessage: userMessage });
+      const text = String((res && res.text) || '');
+      let parsed = null;
+      try { parsed = Table.parse(text); } catch (err) { parsed = null; }
+      renderResult(text, parsed);
+    } catch (err) {
+      toast(mapGenerateError(err), 'error');
+    } finally {
+      state.generating = false;
+      if (btn) { btn.disabled = false; btn.textContent = state.genLabel; }
+    }
+  }
+
+  /* ---------------- 保存与记录缓存 ---------------- */
+  async function onSave() {
+    if (!state.result || state.saving) return;
+    state.saving = true;
+    try {
+      const tEl = $('#result-title');
+      let title = '';
+      if (tEl) title = String(tEl.tagName === 'INPUT' || tEl.tagName === 'TEXTAREA' ? tEl.value : tEl.textContent).trim();
+      const data = {
+        title: title || state.result.title || '未命名配方',
+        conditions: state.result.conditions,
+        text: state.result.text,
+        model: (state.settings && state.settings.model) || DEFAULT_MODEL
+      };
+      if (state.result.id) data.id = state.result.id;
+      const saved = await Store.saveRecipe(data);
+      state.result.id = saved.id;
+      toast('已保存');
+      await refreshRecords();
+    } catch (err) {
+      toast('保存失败：' + (err.message || err), 'error');
+    } finally {
+      state.saving = false;
+    }
+  }
+
+  async function refreshRecords() {
+    try { state.records = await Store.all(); } catch (err) { state.records = []; }
+    rebuildSuggestIndex();
+    const hv = $('#view-history');
+    if (hv && !hv.hidden) renderHistory();
+  }
+
+  /* ---------------- 历史 ---------------- */
+  function renderHistory() {
+    const wrap = $('#history-list');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    if (!state.records.length) {
+      wrap.appendChild(node('p', 'history-empty-line', '还没有保存的配方'));
+      return;
+    }
+    state.records.forEach(function (r) {
+      const item = node('button', 'history-item');
+      item.type = 'button';
+      item.appendChild(node('b', 'history-title', r.title || '未命名配方'));
+      const meta = [formatDate(r.updatedAt || r.createdAt), recordSummary(r)].filter(Boolean).join(' · ');
+      if (meta) {
+        const small = node('small', 'history-meta', meta);
+        small.style.display = 'block';
+        small.style.color = 'var(--muted, #8a7a6a)';
+        item.appendChild(small);
+      }
+      item.addEventListener('click', function () { openDetail(r.id); });
+      wrap.appendChild(item);
+    });
+  }
+
+  /* ---------------- 详情 ---------------- */
+  async function openDetail(id) {
+    let r = null;
+    for (const x of state.records) { if (x.id === id) { r = x; break; } }
+    if (!r) { try { r = await Store.get(id); } catch (err) { r = null; } }
+    if (!r) { toast('记录不存在', 'error'); return; }
+    state.current = r;
+    const title = r.title || '未命名配方';
+    const tEl = $('#detail-title');
+    if (tEl) {
+      if (tEl.tagName === 'INPUT') tEl.value = title;
+      else tEl.textContent = title;
+    }
+    const cEl = $('#detail-cond');
+    if (cEl) cEl.textContent = recordSummary(r);
+    const body = $('#detail-body');
+    if (body) {
+      body.innerHTML = '';
+      if (r.text) {
+        let parsed = null;
+        try { parsed = Table.parse(r.text); } catch (err) { parsed = null; }
+        const rows = parsedRows(parsed);
+        if (rows) body.innerHTML = tableHtml(rows);
+        else body.appendChild(node('pre', 'raw-text', r.text));
+      } else {
+        renderLegacyBody(body, r.recipe || r);
+      }
+    }
+    showView('detail');
+  }
+
+  function legacyImages(recipe) {
+    const out = [];
+    ((recipe && recipe.inputs && recipe.inputs.conditions) || []).forEach(function (c) {
+      ((c && c.images) || []).forEach(function (img) {
+        if (img && img.dataUrl) out.push(img);
       });
     });
     return out;
   }
 
-  function renderRecipeBody(container, recipe) {
-    container.innerHTML = '';
-
+  /* 旧记录只读展示（v3/v4 结构化配方，参考旧 renderRecipeBody） */
+  function renderLegacyBody(container, recipe) {
+    if (!recipe || typeof recipe !== 'object') {
+      container.appendChild(node('p', 'hint', '旧记录数据缺失，无法展示。'));
+      return;
+    }
     const rec = recipe.recommendation || {};
     if (rec.reason) {
       const box = node('div', 'rec-box');
@@ -586,7 +624,6 @@
       box.appendChild(document.createTextNode(rec.reason));
       container.appendChild(box);
     }
-
     const review = recipe.conditionReview || [];
     if (review.length) {
       const sec = node('section', 'recipe-section');
@@ -603,23 +640,21 @@
       });
       container.appendChild(sec);
     }
-
-    const knownConds = ((recipe.inputs && recipe.inputs.conditions) || []).filter(function (c) { return c.known; });
+    const knownConds = ((recipe.inputs && recipe.inputs.conditions) || []).filter(function (c) { return c && c.known; });
     if (knownConds.length) {
       const sec = node('section', 'recipe-section');
       sec.appendChild(node('h3', null, '已录入参数'));
       knownConds.forEach(function (c) {
         const box = node('div', 'known-box');
-        box.appendChild(node('b', null, c.known.label));
+        box.appendChild(node('b', null, c.known.label || ''));
         (c.known.specs || []).forEach(function (s) {
-          box.appendChild(node('span', 'known-spec', s.label + ' ' + s.value));
+          box.appendChild(node('span', 'known-spec', (s.label || '') + ' ' + (s.value || '')));
         });
         if (c.known.notes) box.appendChild(node('p', 'known-note', c.known.notes));
         sec.appendChild(box);
       });
       container.appendChild(sec);
     }
-
     const ms = recipe.machineSettings || [];
     if (ms.length) {
       const sec = node('section', 'recipe-section');
@@ -638,7 +673,6 @@
       sec.appendChild(table);
       container.appendChild(sec);
     }
-
     const params = recipe.params || [];
     if (params.length) {
       const sec = node('section', 'recipe-section');
@@ -656,7 +690,6 @@
       sec.appendChild(wrap);
       container.appendChild(sec);
     }
-
     const steps = recipe.steps || [];
     if (steps.length) {
       const sec = node('section', 'recipe-section');
@@ -673,7 +706,6 @@
       sec.appendChild(ol);
       container.appendChild(sec);
     }
-
     const trouble = recipe.troubleshooting || [];
     if (trouble.length) {
       const sec = node('section', 'recipe-section');
@@ -687,7 +719,6 @@
       });
       container.appendChild(sec);
     }
-
     const notes = recipe.notes || [];
     if (notes.length) {
       const sec = node('section', 'recipe-section');
@@ -697,7 +728,6 @@
       sec.appendChild(ul);
       container.appendChild(sec);
     }
-
     const warnings = recipe.warnings || [];
     if (warnings.length) {
       const sec = node('section', 'recipe-section');
@@ -707,14 +737,12 @@
       sec.appendChild(ul);
       container.appendChild(sec);
     }
-
-    const images = collectImages(recipe);
+    const images = legacyImages(recipe);
     if (images.length) {
       const sec = node('section', 'recipe-section');
       sec.appendChild(node('h3', null, '参考图片'));
       const wrap = node('div', 'recipe-images');
       images.forEach(function (img) {
-        if (!img.dataUrl) return;
         const fig = node('figure');
         const im = node('img');
         im.src = img.dataUrl;
@@ -728,467 +756,209 @@
     }
   }
 
-  function isSaved(recipe) {
-    if (!recipe) return false;
-    return !!state.savedIds[recipe.id] || state.recipes.some(function (r) { return r.id === recipe.id; });
-  }
-
-  function updatePairStatus() {
-    ['main', 'secondary'].forEach(function (role) {
-      const card = document.querySelector('.pair-card[data-role="' + role + '"]');
-      if (!card || !state.pair || !state.pair[role]) return;
-      const r = state.pair[role];
-      const saved = isSaved(r);
-      const status = card.querySelector('.pair-status');
-      if (status) status.textContent = saved ? '已保存到本机 · 修改名称会自动更新' : '尚未保存 · 可单独保存或换一版';
-      const saveBtn = card.querySelector('.pair-save');
-      if (saveBtn) saveBtn.textContent = saved ? '更新' : '保存';
-      const del = card.querySelector('.pair-delete');
-      if (del) del.classList.toggle('hidden', !saved);
-    });
-  }
-
-  function makePairCard(role) {
-    const r = state.pair && state.pair[role];
-    if (!r) return null;
-    const card = node('article', 'pair-card pair-' + role);
-    card.dataset.role = role;
-
-    const head = node('div', 'pair-card-head');
-    head.appendChild(node('span', 'role-badge ' + role, roleName(role)));
-    if (r.drink && r.drink.name) head.appendChild(node('span', 'badge', r.drink.name));
-    card.appendChild(head);
-
-    if (role === 'secondary' && (r.usedConditions || []).length) {
-      card.appendChild(node('p', 'pair-used', '使用条件：' + r.usedConditions.join('、')));
-    }
-
-    const nameLabel = node('label', 'field-label', '配方名称（AI 起的，可改）');
-    card.appendChild(nameLabel);
-    const nameInput = node('input', 'text-input pair-name');
-    nameInput.type = 'text';
-    nameInput.maxLength = 80;
-    nameInput.value = r.name || '';
-    nameInput.setAttribute('aria-label', roleName(role) + '名称');
-    nameInput.addEventListener('input', function () {
-      if (state.pair && state.pair[role]) state.pair[role].name = nameInput.value;
-      r.name = nameInput.value;
-      if (isSaved(r)) scheduleNameSave(role);
-    });
-    card.appendChild(nameInput);
-
-    if (r.summary) card.appendChild(node('p', 'pair-summary', r.summary));
-
-    const body = node('div', 'pair-body');
-    renderRecipeBody(body, r);
-    card.appendChild(body);
-
-    const actions = node('div', 'preview-actions');
-    const save = node('button', 'primary pair-save', isSaved(r) ? '更新' : '保存');
-    save.type = 'button';
-    save.addEventListener('click', function () { saveRecipe(role); });
-    actions.appendChild(save);
-
-    const poster = node('button', 'secondary', '生成长图');
-    poster.type = 'button';
-    poster.addEventListener('click', function () { shareImage(r); });
-    actions.appendChild(poster);
-
-    const copy = node('button', 'ghost', '复制文本');
-    copy.type = 'button';
-    copy.addEventListener('click', function () { copyText(E.toText(r)); });
-    actions.appendChild(copy);
-
-    const del = node('button', 'ghost danger-text pair-delete', '删除');
-    del.type = 'button';
-    del.classList.toggle('hidden', !isSaved(r));
-    del.addEventListener('click', function () { deleteRecipe(role); });
-    actions.appendChild(del);
-    card.appendChild(actions);
-
-    card.appendChild(node('p', 'hint pair-status', isSaved(r) ? '已保存到本机 · 修改名称会自动更新' : '尚未保存 · 可单独保存或换一版'));
-    return card;
-  }
-
-  function renderPair() {
-    const list = $('#pair-list');
-    if (!list) return;
-    list.innerHTML = '';
-    if (!state.pair) { $('#preview').classList.add('hidden'); return; }
-    $('#preview').classList.remove('hidden');
-    const main = makePairCard('main');
-    if (main) list.appendChild(main);
-    const secondary = makePairCard('secondary');
-    if (secondary) list.appendChild(secondary);
-    if (!secondary) {
-      const box = node('div', 'pair-empty');
-      box.appendChild(node('b', null, '这次没有次要配方'));
-      const n = (state.pair.inputs && state.pair.inputs.conditions || []).length;
-      box.appendChild(node('p', 'hint', n < 2
-        ? '再加一个条件后重新生成，AI 会用至少两条条件给一杯新建议。'
-        : 'AI 这次没有给出次要配方，可以换一版试试。'));
-      list.appendChild(box);
-    }
-    const model = (state.pair.main && state.pair.main.ai && state.pair.main.ai.model) || 'API';
-    const savedCount = ['main', 'secondary'].filter(function (role) { return state.pair[role] && isSaved(state.pair[role]); }).length;
-    $('#preview-hint').textContent = '由 ' + model + ' 生成 · 共 ' + (state.pair.secondary ? 2 : 1) + ' 份 · 已保存 ' + savedCount + ' 份';
-  }
-
-  async function saveRecipe(role) {
-    const r = state.pair && state.pair[role];
+  function onDetailCopy() {
+    const r = state.current;
     if (!r) return;
-    const card = document.querySelector('.pair-card[data-role="' + role + '"]');
-    const nameInput = card && card.querySelector('.pair-name');
-    const name = String((nameInput && nameInput.value) || r.name || '').trim();
-    if (!name) { showToast('给' + roleName(role) + '起个名字', 'error'); if (nameInput) nameInput.focus(); return; }
-    try {
-      const rec = Object.assign({}, r, { name: name, updatedAt: new Date().toISOString() });
-      rec.contentText = E.contentText(rec);
-      await Store.put(rec);
-      state.pair[role] = rec;
-      state.savedIds[rec.id] = true;
-      await refreshHistory();
-      updatePairStatus();
-      showToast('已保存「' + name + '」');
-    } catch (err) {
-      showToast('保存失败：' + (err.message || err), 'error');
-    }
+    if (r.text) { copyText(r.text); return; }
+    const recipe = r.recipe || r;
+    const text = (E && typeof E.toText === 'function') ? E.toText(recipe) : JSON.stringify(recipe, null, 2);
+    copyText(text);
   }
 
-  function scheduleNameSave(role) {
-    clearTimeout(state.saveTimer);
-    state.saveTimer = setTimeout(async function () {
-      const r = state.pair && state.pair[role];
-      if (!r || !isSaved(r)) return;
-      try {
-        const rec = Object.assign({}, r, { updatedAt: new Date().toISOString() });
-        rec.contentText = E.contentText(rec);
-        await Store.put(rec);
-        state.pair[role] = rec;
-        await refreshHistory();
-      } catch (err) { console.error(err); }
-    }, 500);
-  }
-
-  async function deleteRecipe(role) {
-    const r = state.pair && state.pair[role];
+  async function onDetailImage() {
+    const r = state.current;
     if (!r) return;
-    if (!window.confirm('删除「' + (r.name || roleName(role)) + '」？此操作不可撤销。')) return;
-    if (isSaved(r)) await Store.remove(r.id);
-    delete state.savedIds[r.id];
-    await refreshHistory();
-    updatePairStatus();
-    showToast('已删除');
-  }
-
-  /* ---------------- 生成 ---------------- */
-  async function onGenerate() {
-    if (state.generating) return;
-    const input = collectInput();
-    const s = state.settings || Store.getSettings();
-    if (!s.apiKey) {
-      showToast('先到设置里填写 API Key', 'error');
-      showView('settings');
+    if (r.text) {
+      let parsed = null;
+      try { parsed = Table.parse(r.text); } catch (err) { parsed = null; }
+      const rows = parsedRows(parsed);
+      if (!rows) { toast('格式没对齐，无法生成长图', 'error'); return; }
+      await downloadTableImage(r.title || '未命名配方', (r.conditions || []).map(function (c) {
+        return { keyword: c.keyword, detail: c.detail };
+      }), rows);
       return;
     }
-    const btn = $('#btn-generate');
-    const oldText = btn.textContent;
-    state.generating = true;
-    btn.disabled = true;
-    btn.textContent = '生成中…';
-    $('#btn-regen-pair').disabled = true;
+    await legacyImage(r.recipe || r);
+  }
+
+  async function downloadTableImage(title, conditions, rows) {
+    if (!Share || typeof Share.downloadTable !== 'function') {
+      toast('长图功能还没就绪', 'error');
+      return;
+    }
     try {
-      const pair = await AI.generate(input, s);
-      state.pair = pair;
-      state.savedIds = {};
-      renderPair();
-      setTimeout(function () {
-        const el = $('#preview');
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 30);
+      await Share.downloadTable({ title: title, conditions: conditions, rows: rows });
     } catch (err) {
-      if (err && err.httpStatus) console.warn('[generate]', err.message);
-      else console.error(err);
-      showToast('生成失败：' + (err.message || err), 'error');
-    } finally {
-      state.generating = false;
-      btn.disabled = false;
-      btn.textContent = oldText;
-      $('#btn-regen-pair').disabled = false;
+      toast('长图生成失败：' + (err.message || err), 'error');
     }
   }
 
-  function onRegenPair() {
-    if (!state.pair) { onGenerate(); return; }
-    if (!window.confirm('换一版会替换当前预览，已保存的配方不受影响。继续吗？')) return;
-    onGenerate();
+  /* 旧记录长图：优先走 CoffeeShare.render(recipe)；旧版 render 返回 canvas 时帮它落盘 */
+  async function legacyImage(recipe) {
+    if (!Share) { toast('长图组件未加载', 'error'); return; }
+    try {
+      if (typeof Share.render === 'function') {
+        const out = await Share.render(recipe);
+        if (out && typeof out.toBlob === 'function') {
+          const blob = await new Promise(function (resolve) { out.toBlob(resolve, 'image/png'); });
+          if (blob) downloadBlob(blob, safeName(recipe.name || recipe.title || '配方') + '.png');
+        }
+        return;
+      }
+      if (typeof Share.download === 'function') { await Share.download(recipe); return; }
+      toast('长图功能不可用', 'error');
+    } catch (err) {
+      toast('长图生成失败：' + (err.message || err), 'error');
+    }
+  }
+
+  async function onDetailDelete() {
+    const r = state.current;
+    if (!r) return;
+    if (!window.confirm('删除「' + (r.title || '未命名配方') + '」？此操作不可恢复。')) return;
+    try { await Store.remove(r.id); } catch (err) { toast('删除失败', 'error'); return; }
+    state.current = null;
+    toast('已删除');
+    await refreshRecords();
+    showView('history');
+  }
+
+  /* ---------------- 结果区操作 ---------------- */
+  async function onResultImage() {
+    if (!state.result) return;
+    if (!state.result.rows) { toast('格式没对齐，无法生成长图', 'error'); return; }
+    await downloadTableImage(state.result.title || '未命名配方', state.result.conditions, state.result.rows);
+  }
+
+  function onResultCopy() {
+    if (!state.result) return;
+    copyText(state.result.text);
   }
 
   function copyText(text) {
+    const done = function () { toast('已复制'); };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { showToast('已复制'); })
-        .catch(function () { fallbackCopy(text); });
-    } else {
-      fallbackCopy(text);
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+      return;
     }
+    fallbackCopy(text, done);
   }
-  function fallbackCopy(text) {
+
+  function fallbackCopy(text, done) {
     const ta = document.createElement('textarea');
     ta.value = text;
+    ta.setAttribute('readonly', '');
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    try { document.execCommand('copy'); showToast('已复制'); }
-    catch (err) { showToast('复制失败，请手动选择文本', 'error'); }
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
     document.body.removeChild(ta);
+    if (ok) done();
+    else toast('复制失败，请长按选择文本', 'error');
   }
 
-  function safeName(name) {
-    return String(name || '咖啡配方').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40);
-  }
   function downloadBlob(blob, filename) {
-    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
+    const url = URL.createObjectURL(blob);
     a.href = url;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
-    document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
-  }
-
-  async function shareImage(recipe) {
-    if (!recipe) return;
-    if (!Share) { showToast('长图组件未加载', 'error'); return; }
-    try {
-      await Share.download(recipe);
-      showToast('长图已生成');
-    } catch (err) {
-      console.error(err);
-      showToast('长图生成失败：' + (err.message || err), 'error');
-    }
-  }
-
-  /* ---------------- 历史 ---------------- */
-  async function refreshHistory() {
-    try {
-      state.recipes = await Store.all();
-    } catch (err) {
-      console.error(err);
-      state.recipes = [];
-    }
-    $('#history-count').textContent = String(state.recipes.length);
-    renderHistory();
-  }
-
-  function renderHistory() {
-    const list = $('#history-list');
-    const empty = $('#history-empty');
-    const q = state.search.trim();
-    list.innerHTML = '';
-    if (!state.recipes.length) {
-      empty.classList.remove('hidden');
-      empty.innerHTML = '';
-      empty.appendChild(node('p', null, '还没有配方。'));
-      empty.appendChild(node('p', 'hint', '回到新建，填几个条件，点「生成配方」。'));
-      $('#search-meta').textContent = '';
-      return;
-    }
-    const results = S.search(state.recipes, q);
-    if (!results.length) {
-      empty.classList.remove('hidden');
-      empty.innerHTML = '';
-      empty.appendChild(node('p', null, '没有匹配的配方'));
-      empty.appendChild(node('p', 'hint', '换个关键词，或点「清空」看全部。'));
-      $('#search-meta').textContent = '共 ' + state.recipes.length + ' 条，当前无匹配';
-      return;
-    }
-    empty.classList.add('hidden');
-    $('#search-meta').textContent = q
-      ? '匹配 ' + results.length + ' / ' + state.recipes.length + ' 条'
-      : '共 ' + state.recipes.length + ' 条';
-
-    results.forEach(function (item) {
-      const r = item.recipe;
-      const card = node('button', 'history-card');
-      card.type = 'button';
-      const top = node('div', 'hc-top');
-      const name = node('span', 'hc-name');
-      name.innerHTML = S.highlight(r.name, q);
-      top.appendChild(name);
-      top.appendChild(node('span', 'hc-date', formatDate(r.updatedAt || r.createdAt)));
-      card.appendChild(top);
-      const snippet = node('div', 'hc-snippet');
-      snippet.innerHTML = S.highlight(item.snippet || r.summary || '', q);
-      card.appendChild(snippet);
-      const tags = node('div', 'hc-tags');
-      if (r.role === 'secondary') tags.appendChild(node('span', 'hc-tag role-tag', '次要配方'));
-      else tags.appendChild(node('span', 'hc-tag role-tag', '主配方'));
-      (r.tags || []).filter(function (t) { return t !== '主配方' && t !== '次要配方'; }).slice(0, 3).forEach(function (t) {
-        tags.appendChild(node('span', 'hc-tag', t));
-      });
-      card.appendChild(tags);
-      card.addEventListener('click', function () { openDetail(r.id); });
-      list.appendChild(card);
-    });
-  }
-
-  /* ---------------- 详情 ---------------- */
-  async function openDetail(id) {
-    const r = await Store.get(id);
-    if (!r) { showToast('配方不存在或已删除', 'error'); refreshHistory(); return; }
-    state.current = r;
-    const body = $('#detail-body');
-    body.innerHTML = '';
-    body.appendChild(node('h2', 'detail-title', r.name));
-
-    const meta = node('div', 'detail-meta');
-    meta.appendChild(node('span', null, formatDate(r.updatedAt || r.createdAt)));
-    meta.appendChild(node('span', null, roleName(r.role)));
-    if (r.drink && r.drink.name) meta.appendChild(node('span', null, r.drink.name));
-    meta.appendChild(node('span', null, r.ai ? ('API 生成 · ' + (r.ai.model || '')) : 'API 生成'));
-    body.appendChild(meta);
-
-    if (r.role === 'secondary' && (r.usedConditions || []).length) {
-      body.appendChild(node('p', 'pair-used', '使用条件：' + r.usedConditions.join('、')));
-    }
-    if (r.summary) body.appendChild(node('p', 'preview-summary', r.summary));
-    const content = node('div');
-    renderRecipeBody(content, r);
-    body.appendChild(content);
-
-    const actions = node('div', 'detail-actions-row');
-    const poster = node('button', 'secondary', '生成长图');
-    poster.type = 'button';
-    poster.addEventListener('click', function () { shareImage(r); });
-    const copy = node('button', 'secondary', '复制文本');
-    copy.type = 'button';
-    copy.addEventListener('click', function () { copyText(E.toText(r)); });
-    const exp = node('button', 'ghost', '导出 .txt');
-    exp.type = 'button';
-    exp.addEventListener('click', function () {
-      downloadBlob(new Blob([E.toText(r)], { type: 'text/plain;charset=utf-8' }), safeName(r.name) + '.txt');
-    });
-    actions.appendChild(poster);
-    actions.appendChild(copy);
-    actions.appendChild(exp);
-    body.appendChild(actions);
-
-    showView('detail');
-  }
-
-  function editCurrent() {
-    const r = state.current;
-    if (!r) return;
-    const conds = (r.inputs && r.inputs.conditions) || [];
-    if (conds.length) {
-      state.conditions = conds.map(function (c) {
-        return {
-          id: uid(),
-          label: c.label || c.keyword || '',
-          value: c.value || c.detail || '',
-          known: c.known || null,
-          images: (c.images || []).slice()
-        };
-      });
-    }
-    ensureConditionRows();
-    state.pair = null;
-    state.savedIds = {};
-    renderConditions();
-    renderPair();
-    showView('composer');
     setTimeout(function () {
-      $('#conditions').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 40);
+      URL.revokeObjectURL(url);
+      if (a.parentNode) a.parentNode.removeChild(a);
+    }, 400);
   }
 
-  async function deleteCurrent() {
-    const r = state.current;
-    if (!r) return;
-    if (!window.confirm('删除「' + r.name + '」？此操作不可撤销。')) return;
-    await Store.remove(r.id);
-    state.current = null;
-    state.pair = null;
-    state.savedIds = {};
-    await refreshHistory();
-    showToast('已删除');
-    showView('history');
+  function safeName(name) {
+    return String(name || '').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 60) || '配方';
   }
 
   /* ---------------- 设置 ---------------- */
-  const PRESET_LABELS = {
-    'deepseek-flash': 'DeepSeek V4.1 Flash · 推理 high',
-    'deepseek-v4-pro': 'DeepSeek V4 Pro · 推理 high'
-  };
-
-  function syncPreset() {
-    const model = ($('#set-model').value || '').trim();
-    const endpoint = ($('#set-endpoint').value || '').trim().replace(/\/+$/, '');
-    let hit = 'custom';
-    Object.keys(PRESETS).forEach(function (key) {
-      if (PRESETS[key].model === model && PRESETS[key].endpoint.replace(/\/+$/, '') === endpoint) hit = key;
-    });
-    $('#model-preset').value = hit;
-  }
-
   function loadSettingsForm() {
     const s = state.settings || Store.getSettings();
-    state.settings = s;
-    $('#set-endpoint').value = s.endpoint || '';
-    $('#set-model').value = s.model || 'deepseek-flash';
-    $('#set-key').value = s.apiKey || '';
-    syncPreset();
-    $('#ai-test-result').textContent = '';
+    const k = $('#api-key');
+    if (k) k.value = s.apiKey || '';
+    const e = $('#endpoint');
+    if (e) e.value = s.endpoint || DEFAULT_ENDPOINT;
+    const m = $('#model');
+    if (m) {
+      if (m.tagName === 'INPUT' || m.tagName === 'SELECT') m.value = DEFAULT_MODEL;
+      else m.textContent = DEFAULT_MODEL;
+    }
   }
 
-  function applyPreset() {
-    const key = $('#model-preset').value;
-    if (key === 'custom' || !PRESETS[key]) return;
-    $('#set-endpoint').value = PRESETS[key].endpoint;
-    $('#set-model').value = PRESETS[key].model;
-  }
-
-  function formSettings() {
+  function collectSettingsForm() {
+    const k = $('#api-key');
+    const e = $('#endpoint');
     return {
-      provider: 'api',
-      endpoint: $('#set-endpoint').value.trim() || 'https://api.deepseek.com',
-      model: $('#set-model').value.trim() || 'deepseek-flash',
-      apiKey: $('#set-key').value.trim()
+      endpoint: String((e && e.value) || '').trim().replace(/\/+$/, ''),
+      model: DEFAULT_MODEL,
+      apiKey: String((k && k.value) || '').trim()
     };
   }
 
-  function saveSettingsForm() {
-    const s = formSettings();
-    if (!/^https?:\/\//i.test(s.endpoint)) { showToast('接口地址要以 http:// 或 https:// 开头', 'error'); return; }
-    if (!s.apiKey) { showToast('必须填写 DeepSeek API Key', 'error'); return; }
-    state.settings = Store.saveSettings(s);
-    refreshSetupBanner();
-    showToast('设置已保存');
+  function persistSettings(quiet) {
+    state.settings = Store.saveSettings(collectSettingsForm());
+    loadSettingsForm();
+    refreshSetupLine();
+    if (!quiet) toast('设置已保存');
   }
 
-  function refreshSetupBanner() {
-    const s = state.settings || Store.getSettings();
-    const el = $('#setup-banner');
-    if (el) el.classList.toggle('hidden', !!s.apiKey);
+  function refreshSetupLine() {
+    const el = $('#setup-line');
+    if (el) el.hidden = !!(state.settings && state.settings.apiKey);
+  }
+
+  function chatUrl(endpoint) {
+    if (AI && typeof AI.chatUrl === 'function') return AI.chatUrl(endpoint);
+    const e = String(endpoint || '').trim().replace(/\/+$/, '');
+    if (!e) return '';
+    if (/\/chat\/completions$/i.test(e)) return e;
+    if (/\/v1$/i.test(e)) return e + '/chat/completions';
+    return e + '/v1/chat/completions';
   }
 
   async function testAI() {
-    const s = formSettings();
-    const out = $('#ai-test-result');
-    if (!s.apiKey) { out.textContent = '先填写 DeepSeek API Key。'; return; }
-    out.textContent = '测试中…';
-    const r = await AI.testConnection(s);
-    out.textContent = r.ok ? ('连接成功 · ' + (r.model || 'deepseek-flash')) : r.error;
+    persistSettings(true);
+    if (!state.settings.apiKey) { toast('先填 API Key', 'error'); return; }
+    const url = chatUrl(state.settings.endpoint);
+    if (!url) { toast('先填 API 地址', 'error'); return; }
+    const btn = $('#test-ai');
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(function () { if (controller) controller.abort(); }, 15000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + state.settings.apiKey
+        },
+        body: JSON.stringify({
+          model: state.settings.model || DEFAULT_MODEL,
+          max_tokens: 8,
+          messages: [{ role: 'user', content: '回复OK' }]
+        }),
+        signal: controller ? controller.signal : undefined
+      });
+      clearTimeout(timer);
+      if (res.ok) toast('连接正常');
+      else if (res.status === 401 || res.status === 403) toast('API Key 不对', 'error');
+      else toast('连接失败（HTTP ' + res.status + '）', 'error');
+    } catch (err) {
+      clearTimeout(timer);
+      if (err && err.name === 'AbortError') toast('超时，重试', 'error');
+      else toast('连接失败：检查 API 地址与网络', 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = oldLabel; }
+    }
   }
 
-  async function updateStorageInfo() {
-    const info = await Store.storageInfo();
-    const kb = Math.round((info.approxBytes || 0) / 1024);
-    $('#storage-info').textContent = '共 ' + info.count + ' 条配方，约 ' + kb + ' KB；存储模式：' + (info.mode === 'idb' ? 'IndexedDB' : '内存（关闭页面会丢失）');
-  }
-
+  /* ---------------- ZIP 导出/导入（自旧版迁移，fflate 全局） ---------------- */
   function bytesToBase64(bytes) {
     let binary = '';
     const chunk = 0x8000;
@@ -1197,77 +967,90 @@
     }
     return btoa(binary);
   }
+
   function dataUrlBytes(dataUrl) {
     const idx = String(dataUrl).indexOf(',');
     if (idx < 0) return null;
-    const bin = atob(dataUrl.slice(idx + 1));
+    let bin;
+    try { bin = atob(dataUrl.slice(idx + 1)); } catch (err) { return null; }
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
+
   function dateStamp() {
     const d = new Date();
     const p = function (n) { return (n < 10 ? '0' : '') + n; };
     return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
   }
 
+  /* 旧记录可能把图片内嵌在 inputs.conditions[].images[].dataUrl（含 recipe 包装形态） */
+  function legacyCondHolders(record) {
+    const holders = [];
+    if (record.inputs && Array.isArray(record.inputs.conditions)) holders.push(record.inputs.conditions);
+    if (record.recipe && record.recipe.inputs && Array.isArray(record.recipe.inputs.conditions)) {
+      holders.push(record.recipe.inputs.conditions);
+    }
+    return holders;
+  }
+
   async function exportZip() {
     const fflate = window.fflate;
-    if (!fflate) { showToast('压缩组件未加载，无法导出 ZIP', 'error'); return; }
-    const recipes = await Store.all();
-    if (!recipes.length) { showToast('还没有配方可导出', 'error'); return; }
-    const files = {};
-    const data = { app: 'coffee-recipes', version: 3, exportedAt: new Date().toISOString(), recipes: [] };
-    for (const r of recipes) {
-      const copy = JSON.parse(JSON.stringify(r));
-      const conds = (copy.inputs && copy.inputs.conditions) || [];
-      for (const c of conds) {
-        for (let i = 0; i < (c.images || []).length; i++) {
-          const img = c.images[i];
-          if (!img.dataUrl) continue;
-          const bytes = dataUrlBytes(img.dataUrl);
-          if (!bytes) continue;
-          const path = 'images/' + copy.id + '/' + i + '.jpg';
-          files[path] = bytes;
-          delete img.dataUrl;
-          img.path = path;
-        }
-      }
-      data.recipes.push(copy);
-    }
-    files['data.json'] = fflate.strToU8(JSON.stringify(data, null, 2));
+    if (!fflate) { toast('压缩组件未加载，无法导出 ZIP', 'error'); return; }
     try {
+      const data = await Store.exportData();
+      if (!data.recipes.length) { toast('还没有配方可导出', 'error'); return; }
+      const files = {};
+      data.recipes.forEach(function (r) {
+        let n = 0;
+        legacyCondHolders(r).forEach(function (conds) {
+          conds.forEach(function (c) {
+            (c.images || []).forEach(function (img) {
+              if (!img || !img.dataUrl) return;
+              const bytes = dataUrlBytes(img.dataUrl);
+              if (!bytes) return;
+              const path = 'images/' + r.id + '/' + (n++) + '.jpg';
+              files[path] = bytes;
+              delete img.dataUrl;
+              img.path = path;
+            });
+          });
+        });
+      });
+      files['data.json'] = fflate.strToU8(JSON.stringify(data, null, 2));
       const zipped = fflate.zipSync(files, { level: 6 });
-      downloadBlob(new Blob([zipped], { type: 'application/zip' }), '咖啡配方-' + dateStamp() + '.zip');
-      showToast('已导出 ' + recipes.length + ' 条');
+      downloadBlob(new Blob([zipped], { type: 'application/zip' }), '饮品配方-' + dateStamp() + '.zip');
+      toast('已导出 ' + data.recipes.length + ' 条');
     } catch (err) {
-      console.error(err);
-      showToast('导出失败：' + (err.message || err), 'error');
+      toast('导出失败：' + (err.message || err), 'error');
     }
   }
 
   async function importFile(file) {
     const fflate = window.fflate;
-    if (!fflate) { showToast('压缩组件未加载，无法导入', 'error'); return; }
-    let recipes = null;
+    if (!fflate) { toast('压缩组件未加载，无法导入', 'error'); return; }
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       const isZip = buf[0] === 0x50 && buf[1] === 0x4b;
+      let recipes = null;
       if (isZip) {
         const un = fflate.unzipSync(buf);
         if (!un['data.json']) throw new Error('ZIP 里没有 data.json');
         const data = JSON.parse(fflate.strFromU8(un['data.json']));
         recipes = data.recipes || data;
-        for (const r of recipes) {
-          const conds = (r.inputs && r.inputs.conditions) || [];
-          for (const c of conds) {
-            for (const img of c.images || []) {
-              if (img.path && un[img.path]) {
-                img.dataUrl = 'data:image/jpeg;base64,' + bytesToBase64(un[img.path]);
-                delete img.path;
-              }
-            }
-          }
+        if (Array.isArray(recipes)) {
+          recipes.forEach(function (r) {
+            legacyCondHolders(r).forEach(function (conds) {
+              conds.forEach(function (c) {
+                (c.images || []).forEach(function (img) {
+                  if (img && img.path && un[img.path]) {
+                    img.dataUrl = 'data:image/jpeg;base64,' + bytesToBase64(un[img.path]);
+                    delete img.path;
+                  }
+                });
+              });
+            });
+          });
         }
       } else {
         const data = JSON.parse(fflate.strFromU8(buf));
@@ -1276,132 +1059,125 @@
       if (!Array.isArray(recipes) || !recipes.length) throw new Error('文件里没有配方');
       const replace = window.confirm('导入 ' + recipes.length + ' 条配方。\n\n确定 = 覆盖全部（先清空现有）\n取消 = 合并（同 id 保留较新）');
       const res = await Store.importRecipes(recipes, { mode: replace ? 'replace' : 'merge' });
-      await refreshHistory();
-      updateStorageInfo();
-      showToast('导入完成：新增/更新 ' + res.added + ' 条，跳过 ' + res.skipped + ' 条');
+      await refreshRecords();
+      toast('导入完成：新增/更新 ' + res.added + ' 条，跳过 ' + res.skipped + ' 条');
     } catch (err) {
-      console.error(err);
-      showToast('导入失败：' + (err.message || '文件格式不对'), 'error');
+      toast('导入失败：' + (err.message || '文件格式不对'), 'error');
     }
   }
 
-  /* ---------------- 事件绑定 ---------------- */
-  function bind() {
-    $('#btn-home').addEventListener('click', function () {
-      state.pair = null;
-      state.current = null;
-      state.savedIds = {};
-      renderPair();
-      showView('composer');
-    });
-    $('#btn-history').addEventListener('click', function () { showView('history'); });
-    $('#btn-settings').addEventListener('click', function () { showView('settings'); });
-    $('#btn-settings-back').addEventListener('click', function () { showView(state.prevView === 'settings' ? 'composer' : state.prevView); });
-    $('#btn-new-from-history').addEventListener('click', function () {
-      state.pair = null;
-      renderPair();
-      showView('composer');
-    });
-    $('#btn-add-cond').addEventListener('click', function () { addCondition(''); });
-    $('#btn-generate').addEventListener('click', onGenerate);
-    $('#btn-regen-pair').addEventListener('click', onRegenPair);
-    $('#btn-setup').addEventListener('click', function () { showView('settings'); });
-    $('#btn-back').addEventListener('click', function () { showView('history'); });
-    $('#btn-detail-edit').addEventListener('click', editCurrent);
-    $('#btn-detail-delete').addEventListener('click', deleteCurrent);
-    $('#btn-info-close').addEventListener('click', closeInfo);
-    $('#btn-info-ok').addEventListener('click', applyInfo);
-    $('#info-modal').addEventListener('click', function (e) {
-      if (e.target === $('#info-modal')) closeInfo();
-    });
+  async function onWipe() {
+    if (!window.confirm('清空全部配方？建议先导出备份。此操作不可撤销。')) return;
+    try { await Store.clear(); } catch (err) { toast('清空失败', 'error'); return; }
+    state.current = null;
+    state.result = null;
+    const sec = $('#result');
+    if (sec) sec.hidden = true;
+    await refreshRecords();
+    toast('已清空');
+  }
 
-    $('#file-image').addEventListener('change', function (e) {
-      const files = Array.prototype.slice.call(e.target.files || []);
-      e.target.value = '';
-      if (files.length) onPickImages(files);
-    });
-
-    const chips = ['咖啡机', '磨豆机', '咖啡豆', '牛奶', '风味', '颜色', '冰热', '杯量'];
-    const chipWrap = $('#quick-chips');
-    chips.forEach(function (label) {
-      const b = node('button', 'chip', label);
-      b.type = 'button';
-      b.addEventListener('click', function () { quickAdd(label); });
-      chipWrap.appendChild(b);
-    });
-
-    let searchTimer = null;
-    $('#search-input').addEventListener('input', function (e) {
-      const v = e.target.value;
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(function () { state.search = v; renderHistory(); }, 140);
-    });
-    $('#btn-clear-search').addEventListener('click', function () {
-      $('#search-input').value = '';
-      state.search = '';
-      renderHistory();
-      $('#search-input').focus();
-    });
-
-    $('#model-preset').addEventListener('change', applyPreset);
-    $('#btn-save-settings').addEventListener('click', saveSettingsForm);
-    $('#btn-test-ai').addEventListener('click', testAI);
-    $('#btn-toggle-key').addEventListener('click', function () {
-      const input = $('#set-key');
-      const showing = input.type === 'text';
-      input.type = showing ? 'password' : 'text';
-      this.textContent = showing ? '显示' : '隐藏';
-    });
-    $('#btn-clear-key').addEventListener('click', async function () {
-      $('#set-key').value = '';
-      const next = Object.assign({}, state.settings, { apiKey: '' });
-      state.settings = await Store.saveSettings(next);
-      $('#ai-test-result').textContent = '已清除本机保存的 API Key';
-      refreshSetupBanner();
-    });
-    $('#btn-export-zip').addEventListener('click', exportZip);
-    $('#btn-import').addEventListener('click', function () { $('#file-import').click(); });
-    $('#file-import').addEventListener('change', function (e) {
-      const file = e.target.files && e.target.files[0];
-      e.target.value = '';
-      if (file) importFile(file);
-    });
-    $('#btn-clear-all').addEventListener('click', async function () {
-      if (!window.confirm('清空全部配方？建议先导出备份。此操作不可撤销。')) return;
-      await Store.clear();
-      state.pair = null;
-      state.current = null;
-      state.savedIds = {};
-      await refreshHistory();
-      updateStorageInfo();
-      renderPair();
-      showToast('已清空');
-    });
-
-    document.addEventListener('click', function (e) {
-      if (!e.target.closest || !e.target.closest('.cond-detail-wrap')) {
-        $$('.cond-detail-menu').forEach(function (m) { m.classList.add('hidden'); });
+  function bindImport() {
+    const imp = $('#import-file');
+    if (!imp) return;
+    if (imp.tagName === 'INPUT') {
+      imp.addEventListener('change', function (e) {
+        const f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (f) importFile(f);
+      });
+      return;
+    }
+    imp.addEventListener('click', function () {
+      let inp = $('#import-file-picker');
+      if (!inp) {
+        inp = document.createElement('input');
+        inp.type = 'file';
+        inp.id = 'import-file-picker';
+        inp.accept = '.zip,.json,application/zip,application/json';
+        inp.hidden = true;
+        document.body.appendChild(inp);
+        inp.addEventListener('change', function (e) {
+          const f = e.target.files && e.target.files[0];
+          e.target.value = '';
+          if (f) importFile(f);
+        });
       }
+      inp.click();
     });
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') closeInfo();
+  }
+
+  /* ---------------- 绑定与初始化 ---------------- */
+  function bind() {
+    on('#new-btn', 'click', onNew);
+    on('#history-btn', 'click', function () { showView('history'); });
+    on('#settings-btn', 'click', function () { showView('settings'); });
+    on('#setup-open', 'click', function () { showView('settings'); });
+    on('#add-card', 'click', function () {
+      const c = blankCard();
+      state.cards.push(c);
+      renderCards();
+      focusCard(c.id);
+      scheduleDraft();
+    });
+    on('#generate', 'click', onGenerate);
+    on('#result-title', 'input', function (e) {
+      if (state.result) state.result.title = e.target.value;
+    });
+    on('#save', 'click', onSave);
+    on('#image', 'click', onResultImage);
+    on('#copy', 'click', onResultCopy);
+
+    on('#detail-back', 'click', function () { showView('history'); });
+    on('#detail-image', 'click', onDetailImage);
+    on('#detail-copy', 'click', onDetailCopy);
+    on('#detail-delete', 'click', onDetailDelete);
+
+    on('#settings-form', 'submit', function (e) {
+      e.preventDefault();
+      persistSettings(false);
+    });
+    on('#test-ai', 'click', testAI);
+    on('#export-zip', 'click', exportZip);
+    bindImport();
+    on('#wipe', 'click', onWipe);
+    on('#settings-back', 'click', function () {
+      persistSettings(true);
+      showView(state.prevView === 'settings' ? 'new' : state.prevView);
     });
   }
 
   async function init() {
-    if (!E || !S || !Store || !AI) {
-      document.body.insertBefore(node('p', 'warn-note', '脚本加载失败，请刷新重试。'), document.body.firstChild);
+    if (!Store || !AI || !Table) {
+      if (document.body) {
+        document.body.insertBefore(node('p', 'warn-note', '脚本加载失败，请刷新重试。'), document.body.firstChild);
+      }
       return;
     }
     state.settings = Store.getSettings();
-    state.common = Common ? Common.list() : [];
-    loadDraft();
-    renderCommon();
-    renderConditions();
+    const draft = loadDraft();
+    state.cards = (draft && draft.length) ? draft : commonCards().concat([blankCard()]);
+
+    const gen = $('#generate');
+    state.genLabel = (gen && (gen.textContent || '').trim()) || '生成配方';
+
     bind();
-    await refreshHistory();
-    $('#app-version').textContent = '4.0.0';
-    refreshSetupBanner();
+    renderCards();
+    refreshSetupLine();
+    showView('new');
+    await refreshRecords();
+
+    const v = $('#app-version');
+    if (v) v.textContent = APP_VERSION;
+
+    /* 调试：window.__dumpPrompt() → {system, user} */
+    window.__dumpPrompt = function () {
+      const T = window.CoffeeTable;
+      return {
+        system: T ? T.PROMPT : '',
+        user: T ? T.buildUserMessage(state.cards) : ''
+      };
+    };
 
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', function () {

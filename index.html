@@ -3,199 +3,95 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#3b2418">
-<meta name="description" content="把设备、材料、风味、颜色、场景等条件整理成主配方与次要配方；数据只存本机。">
-<title>饮品配方生成</title>
+<meta name="theme-color" content="#fffdf9">
+<title>饮品配方</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-<header class="app-header">
-  <div class="brand">
-    <span class="logo" aria-hidden="true">☕</span>
-    <div class="brand-text">
-      <h1>饮品配方生成</h1>
-      <p id="subtitle">把条件变成配方</p>
-    </div>
-  </div>
-  <nav class="header-actions" aria-label="主导航">
-    <button type="button" id="btn-home" class="ghost" aria-label="新建配方">新建</button>
-    <button type="button" id="btn-history" class="ghost">历史 <span id="history-count" class="badge">0</span></button>
-    <button type="button" id="btn-settings" class="ghost icon-only" aria-label="设置">⚙</button>
+<body data-view="new">
+<header class="topbar">
+  <h1 class="topbar-title">饮品配方</h1>
+  <nav class="topbar-actions" aria-label="主导航">
+    <button type="button" id="new-btn">新建</button>
+    <button type="button" id="history-btn">历史</button>
+    <button type="button" id="settings-btn" aria-label="设置">⚙</button>
   </nav>
 </header>
 
-<main id="app">
-  <!-- 新建 -->
-  <section id="view-composer" class="view" aria-labelledby="composer-title">
-    <h2 id="composer-title" class="sr-only">新建配方</h2>
-
-    <div id="setup-banner" class="card setup-banner hidden" role="status">
-      <div>
-        <strong>生成前需要配置 DeepSeek</strong>
-        <p class="hint">配方由 DeepSeek 的 OpenAI 兼容接口生成，按你的账户计费；Key 只存本机，失败不保存。</p>
+<main class="wrap">
+  <section class="view" id="view-new">
+    <div id="setup-line" hidden>
+      <span>先填 API Key</span>
+      <button type="button" id="setup-open">去设置</button>
+    </div>
+    <div id="cards" class="card"></div>
+    <button type="button" id="add-card">＋ 添加条件</button>
+    <button type="button" id="generate">生成配方</button>
+    <div id="result" class="card" hidden>
+      <input id="result-title" type="text" placeholder="配方名称" aria-label="配方名称" autocomplete="off">
+      <p id="result-cond"></p>
+      <div id="result-body"></div>
+      <pre id="result-raw" hidden></pre>
+      <div class="result-actions">
+        <button type="button" id="save">保存</button>
+        <button type="button" id="image">生成图片</button>
+        <button type="button" id="copy">复制</button>
       </div>
-      <button type="button" id="btn-setup" class="primary small">去设置</button>
-    </div>
-
-    <div class="card">
-      <div class="section-head">
-        <div>
-          <h2>条件</h2>
-          <p class="hint">每行两个输入：关键词 + 补充。关键词可以是设备、材料、风味、颜色、场景或任何提示词；条件越具体，配方越贴合。</p>
-        </div>
-        <button type="button" id="btn-add-cond" class="ghost small">＋ 添加条件</button>
-      </div>
-      <div id="quick-chips" class="quick-chips" aria-label="常用关键词"></div>
-      <div id="common-bar" class="common-bar" aria-label="常用条件（缓存前缀）"></div>
-      <div id="conditions" class="conditions"></div>
-      <datalist id="label-suggestions">
-        <option value="咖啡机"></option>
-        <option value="磨豆机"></option>
-        <option value="咖啡豆"></option>
-        <option value="牛奶"></option>
-        <option value="风味"></option>
-        <option value="颜色"></option>
-        <option value="冰热"></option>
-        <option value="杯量"></option>
-        <option value="糖浆"></option>
-        <option value="浓度"></option>
-        <option value="场景"></option>
-      </datalist>
-    </div>
-
-    <div class="generate-bar">
-      <button type="button" id="btn-generate" class="primary big">生成配方</button>
-    </div>
-
-    <section id="preview" class="card preview hidden" aria-live="polite">
-      <div class="pair-head">
-        <div>
-          <h2>生成结果</h2>
-          <p class="hint">主配方严格按条件；次要配方从条件里取至少两条给新建议。两份可分开保存，名称由 AI 生成、可修改。</p>
-        </div>
-        <button type="button" id="btn-regen-pair" class="secondary small">换一版</button>
-      </div>
-      <div id="pair-list" class="pair-list"></div>
-      <p class="hint" id="preview-hint"></p>
-    </section>
-  </section>
-
-  <!-- 历史 -->
-  <section id="view-history" class="view hidden" aria-labelledby="history-title">
-    <div class="section-head">
-      <h2 id="history-title">历史记录</h2>
-      <button type="button" id="btn-new-from-history" class="ghost small">＋ 新建</button>
-    </div>
-    <div class="search-bar">
-      <input id="search-input" class="text-input" type="search" autocomplete="off"
-             placeholder="搜索名称、豆子、步骤、参数…" aria-label="搜索历史配方">
-      <button type="button" id="btn-clear-search" class="ghost small">清空</button>
-    </div>
-    <p id="search-meta" class="hint"></p>
-    <div id="history-list" class="history-list"></div>
-    <div id="history-empty" class="empty hidden">
-      <p>还没有配方。</p>
-      <p class="hint">回到新建，写一句想喝的，点「生成配方」。</p>
     </div>
   </section>
 
-  <!-- 详情 -->
-  <section id="view-detail" class="view hidden" aria-labelledby="detail-title">
+  <section class="view" id="view-history" hidden>
+    <div id="history-list"></div>
+  </section>
+
+  <section class="view" id="view-detail" hidden>
     <div class="detail-top">
-      <button type="button" id="btn-back" class="ghost small">← 返回历史</button>
-      <div class="detail-actions">
-        <button type="button" id="btn-detail-edit" class="ghost small">编辑</button>
-        <button type="button" id="btn-detail-delete" class="ghost small danger-text">删除</button>
-      </div>
+      <button type="button" id="detail-back">← 返回</button>
+      <button type="button" id="detail-delete">删除</button>
     </div>
-    <article id="detail-body" class="card"></article>
+    <h2 id="detail-title"></h2>
+    <p id="detail-cond"></p>
+    <div id="detail-body"></div>
+    <div class="detail-actions">
+      <button type="button" id="detail-image">生成图片</button>
+      <button type="button" id="detail-copy">复制</button>
+    </div>
   </section>
 
-  <!-- 设置 -->
-  <section id="view-settings" class="view hidden" aria-labelledby="settings-title">
-    <div class="section-head">
-      <h2 id="settings-title">设置</h2>
-      <button type="button" id="btn-settings-back" class="ghost small">返回</button>
+  <section class="view" id="view-settings" hidden>
+    <div class="detail-top">
+      <button type="button" id="settings-back">← 返回</button>
     </div>
-
-    <div class="card">
-      <h3>DeepSeek · API 生成</h3>
-      <p class="hint">浏览器直接调用 DeepSeek 的 OpenAI 兼容接口，按 token 计费；配方只存本机，失败不保存。</p>
-      <label class="field-label" for="model-preset">模型</label>
-      <select id="model-preset" class="text-input">
-        <option value="deepseek-flash">DeepSeek V4.1 Flash · 推理 high</option>
-        <option value="deepseek-v4-pro">DeepSeek V4 Pro · 推理 high</option>
-        <option value="custom">自定义</option>
-      </select>
-      <label class="field-label" for="set-endpoint">API 地址</label>
-      <input id="set-endpoint" class="text-input" type="url" inputmode="url" placeholder="https://api.deepseek.com">
-      <label class="field-label" for="set-model">模型名</label>
-      <input id="set-model" class="text-input" type="text" value="deepseek-flash">
-      <label class="field-label" for="set-key">DeepSeek API Key</label>
-      <div class="key-row">
-        <input id="set-key" class="text-input" type="password" autocomplete="off" placeholder="sk-…">
-        <button type="button" id="btn-toggle-key" class="ghost small">显示</button>
-        <button type="button" id="btn-clear-key" class="ghost small danger-text">清除</button>
-      </div>
+    <form id="settings-form" class="card">
+      <label for="api-key">API Key</label>
+      <input id="api-key" type="password" autocomplete="off" placeholder="sk-…">
+      <label for="endpoint">API 地址</label>
+      <input id="endpoint" type="url" inputmode="url" placeholder="https://api.deepseek.com">
+      <label for="model">模型</label>
+      <input id="model" type="text" value="deepseek-flash" readonly>
       <div class="settings-actions">
-        <button type="button" id="btn-test-ai" class="secondary">测试连接</button>
-        <button type="button" id="btn-save-settings" class="primary">保存设置</button>
+        <button type="button" id="test-ai">测试连接</button>
+        <button type="button" id="export-zip">导出 ZIP</button>
+        <label class="btn" for="import-file">导入 ZIP</label>
+        <button type="button" id="wipe">清空数据</button>
       </div>
-      <p id="ai-test-result" class="hint" role="status"></p>
-      <p class="hint">只发送文字条件和图片备注，图片本身永不上传。</p>
-      <p class="warn-note">API Key 以明文保存在本机浏览器 localStorage，不加密；不要在共用手机上长期保存，换机前清除。</p>
-    </div>
-
-    <div class="card">
-      <h3>数据</h3>
-      <p id="storage-info" class="hint"></p>
-      <div class="settings-actions wrap">
-        <button type="button" id="btn-export-zip" class="secondary">导出全部（ZIP）</button>
-        <button type="button" id="btn-import" class="secondary">导入 ZIP / JSON</button>
-        <button type="button" id="btn-clear-all" class="ghost danger-text">清空全部</button>
-      </div>
-      <p class="hint">导出包含配方与图片；导入默认可选合并或覆盖。数据只存在本机，换手机前记得导出。</p>
-    </div>
-
-    <div class="card about">
-      <h3>关于</h3>
-      <p class="hint">API 生成 · 数据只存本机 · 版本 <span id="app-version">4.0.2+20261201-2255</span></p>
-    </div>
+      <input type="file" id="import-file" accept=".zip,.json,application/zip,application/json" hidden>
+    </form>
+    <p class="version-line">版本 <span id="app-version">5.1.0+20261202-0130</span></p>
   </section>
 </main>
 
-<div id="toast" class="toast" role="status" aria-live="polite"></div>
-
-<div id="info-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="info-title">
-  <div class="modal-card">
-    <div class="modal-head">
-      <h3 id="info-title">已录入信息</h3>
-      <button type="button" id="btn-info-close" class="icon-btn" aria-label="关闭">×</button>
-    </div>
-    <p id="info-sub" class="hint"></p>
-    <dl id="info-specs" class="info-specs"></dl>
-    <p id="info-notes" class="hint"></p>
-    <label class="check-row"><input type="checkbox" id="info-send" checked> 生成时把以上参数一起发给 AI</label>
-    <div class="modal-actions">
-      <button type="button" id="btn-info-ok" class="primary">用这些信息</button>
-    </div>
-  </div>
-</div>
-
-<input type="file" id="file-image" accept="image/*" hidden>
-<input type="file" id="file-import" accept=".zip,.json,application/zip,application/json" hidden>
+<div id="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="vendor/fflate.umd.js" defer></script>
 <script src="recipe.js" defer></script>
+<script src="table.js" defer></script>
 <script src="common.js" defer></script>
-<script src="library.js" defer></script>
-<script src="share.js" defer></script>
-<script src="search.js" defer></script>
 <script src="storage.js" defer></script>
 <script src="ai.js" defer></script>
+<script src="share.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>

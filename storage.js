@@ -1,4 +1,7 @@
-/* 咖啡配方生成器 - 本地存储（IndexedDB，失败时内存兜底）与设置（localStorage） */
+/* 饮品配方生成 v5.1 - 本地存储（IndexedDB，失败时内存兜底）与设置（localStorage）
+ * 新记录：{id, title, conditions:[{keyword,detail}], text, model, createdAt, updatedAt}
+ * 旧记录：{recipe} 包装或裸 v3/v4 配方对象，normalizeRecipe 自动补 title 并保留 recipe 引用。
+ */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CoffeeStorage = factory();
@@ -15,6 +18,10 @@
   let mode = 'idb';
 
   function nowIso() { return new Date().toISOString(); }
+
+  function newId() {
+    return 'r_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+  }
 
   function openDB() {
     if (dbPromise) return dbPromise;
@@ -61,13 +68,32 @@
     });
   }
 
-  function normalizeRecipe(recipe) {
-    if (!recipe || typeof recipe !== 'object') throw new Error('配方数据无效');
-    const out = Object.assign({}, recipe);
-    if (!out.id) out.id = 'r_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
-    if (!out.name) out.name = '未命名配方';
+  function condPair(c) {
+    c = c || {};
+    return {
+      keyword: String(c.keyword != null ? c.keyword : (c.label || '')),
+      detail: String(c.detail != null ? c.detail : (c.value || ''))
+    };
+  }
+
+  function normalizeRecipe(input) {
+    if (!input || typeof input !== 'object') throw new Error('配方数据无效');
+    const out = Object.assign({}, input);
+    if (!out.id) out.id = newId();
     if (!out.createdAt) out.createdAt = nowIso();
     if (!out.updatedAt) out.updatedAt = nowIso();
+    delete out.proxyToken;
+    if (out.text != null || out.title != null || Array.isArray(out.conditions)) {
+      // 新记录：标题 + 条件 + markdown 原文
+      out.title = String(out.title != null && String(out.title).trim() ? out.title : (out.name || '未命名配方'));
+      out.text = String(out.text || '');
+      out.model = String(out.model || '');
+      out.conditions = (Array.isArray(out.conditions) ? out.conditions : []).map(condPair);
+    } else {
+      // 旧记录：{recipe} 包装，或记录本身就是 v3/v4 配方
+      if (!out.recipe || typeof out.recipe !== 'object') out.recipe = input;
+      out.title = String(out.name || (out.recipe && out.recipe.name) || '未命名配方');
+    }
     return out;
   }
 
@@ -85,7 +111,8 @@
   async function get(id) {
     const db = await openDB();
     if (!db) return memoryMap().get(id) || null;
-    return tx(db, 'readonly', function (store) { return reqToPromise(store.get(id)); });
+    const found = await tx(db, 'readonly', function (store) { return reqToPromise(store.get(id)); });
+    return found == null ? null : found;
   }
 
   async function put(recipe) {
@@ -96,17 +123,28 @@
       await tx(db, 'readwrite', function (store) { store.put(out); });
     } catch (err) {
       if (err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message || ''))) {
-        throw new Error('本地存储空间不足：请删除部分历史配方，或减少图片数量后重试。');
+        throw new Error('本地存储空间不足：请删除部分历史配方后重试。');
       }
       throw err;
     }
     return out;
   }
 
-  async function putMany(recipes) {
-    const out = [];
-    for (const r of recipes || []) out.push(await put(r));
-    return out;
+  async function saveRecipe(data) {
+    const d = data || {};
+    const out = {
+      title: String(d.title != null && String(d.title).trim() ? d.title : '未命名配方'),
+      conditions: (Array.isArray(d.conditions) ? d.conditions : []).map(condPair),
+      text: String(d.text || ''),
+      model: String(d.model || ''),
+      updatedAt: nowIso()
+    };
+    if (d.id) {
+      out.id = d.id;
+      const existing = await get(d.id);
+      if (existing && existing.createdAt) out.createdAt = existing.createdAt;
+    }
+    return put(out);
   }
 
   async function remove(id) {
@@ -131,7 +169,9 @@
 
   async function importRecipes(recipes, opts) {
     const options = opts || {};
-    const list = (recipes || []).filter(function (r) { return r && typeof r === 'object' && (r.name || r.id); });
+    const list = (recipes || []).filter(function (r) {
+      return r && typeof r === 'object' && (r.title || r.name || r.id || r.text || r.recipe);
+    });
     if (!list.length) throw new Error('导入文件中没有可用配方');
     if (options.mode === 'replace') await clear();
     let added = 0;
@@ -151,7 +191,7 @@
 
   async function exportData() {
     const recipes = await all();
-    return { app: 'coffee-recipes', version: 1, exportedAt: nowIso(), recipes: recipes };
+    return { app: 'coffee-recipes', version: 2, exportedAt: nowIso(), recipes: recipes };
   }
 
   async function storageInfo() {
@@ -167,7 +207,6 @@
 
   /* ---------- 设置（localStorage，不可用时内存） ---------- */
   const DEFAULT_SETTINGS = {
-    provider: 'api',
     endpoint: 'https://api.deepseek.com',
     model: 'deepseek-flash',
     apiKey: ''
@@ -176,14 +215,15 @@
 
   function migrateSettings(s) {
     const out = Object.assign({}, DEFAULT_SETTINGS, s || {});
+    delete out.provider;
     delete out.proxyToken;
-    if (!out.endpoint || /^https?:\/\/(token-plan\.maas\.qianwenaiapi\.com|[^/]+\.workers\.dev|api\.openai\.com|dashscope\.aliyuncs\.com)/i.test(out.endpoint)) {
-      out.endpoint = DEFAULT_SETTINGS.endpoint;
-    }
-    if (!out.model || /^(deepseek-chat|deepseek-reasoner|deepseek-v4[._-]?1[._-]?flash|qwen4-max|qwen3\.8-(max|flash))$/i.test(out.model)) {
-      out.model = DEFAULT_SETTINGS.model;
-    }
-    out.provider = 'api';
+    // 地址由用户自己配置（官方、代理、自建均可），这里只做去空格与去尾部斜杠；
+    // 只有空值或非 http(s) 的字面量才回落到默认地址，避免把用户配置静默改掉。
+    let endpoint = String(out.endpoint == null ? '' : out.endpoint).trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/[^\s]+$/i.test(endpoint)) endpoint = DEFAULT_SETTINGS.endpoint;
+    out.endpoint = endpoint;
+    out.model = DEFAULT_SETTINGS.model; // 模型固定 deepseek-flash
+    out.apiKey = String(out.apiKey || '');
     return out;
   }
 
@@ -199,6 +239,7 @@
       return Object.assign({}, DEFAULT_SETTINGS);
     }
   }
+
   function saveSettings(patch) {
     const next = migrateSettings(Object.assign({}, readSettings(), patch || {}));
     try {
@@ -207,8 +248,9 @@
     } catch (err) {
       settingsMemory = next;
     }
-    return next;
+    return Object.assign({}, next);
   }
+
   function getSettings() {
     if (settingsMemory) return Object.assign({}, settingsMemory);
     return readSettings();
@@ -216,10 +258,12 @@
 
   return {
     DB_NAME: DB_NAME,
+    SETTINGS_KEY: SETTINGS_KEY,
+    DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     all: all,
     get: get,
     put: put,
-    putMany: putMany,
+    saveRecipe: saveRecipe,
     remove: remove,
     clear: clear,
     count: count,
@@ -228,7 +272,6 @@
     storageInfo: storageInfo,
     getSettings: getSettings,
     saveSettings: saveSettings,
-    DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     _resetMemory: function () { memory = null; settingsMemory = null; dbPromise = null; mode = 'idb'; }
   };
 });
