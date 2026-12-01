@@ -169,10 +169,19 @@
   const DEFAULT_SETTINGS = {
     provider: 'api',
     endpoint: 'https://api.deepseek.com',
-    model: 'deepseek-chat',
+    model: 'deepseek-reasoner',
     apiKey: ''
   };
   let settingsMemory = null;
+
+  function migrateSettings(s) {
+    const out = Object.assign({}, DEFAULT_SETTINGS, s || {});
+    delete out.proxyToken;
+    if (!out.endpoint || /workers|qianwenaiapi|dashscope|openai/i.test(out.endpoint)) out.endpoint = DEFAULT_SETTINGS.endpoint;
+    if (!out.model || /qwen/i.test(out.model)) out.model = DEFAULT_SETTINGS.model;
+    out.provider = 'api';
+    return out;
+  }
 
   function readSettings() {
     let raw = null;
@@ -181,13 +190,13 @@
     } catch (err) { raw = null; }
     if (!raw) return Object.assign({}, DEFAULT_SETTINGS);
     try {
-      return Object.assign({}, DEFAULT_SETTINGS, JSON.parse(raw));
+      return migrateSettings(JSON.parse(raw));
     } catch (err) {
       return Object.assign({}, DEFAULT_SETTINGS);
     }
   }
   function saveSettings(patch) {
-    const next = Object.assign({}, readSettings(), patch || {});
+    const next = migrateSettings(Object.assign({}, readSettings(), patch || {}));
     try {
       if (typeof localStorage !== 'undefined') localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
       else settingsMemory = next;

@@ -1,4 +1,6 @@
-/* 咖啡配方生成器 - 页面逻辑（原生 JS，无框架） */
+/* 咖啡配方生成器 v3 - 页面逻辑（原生 JS，无框架）
+ * 条件 = 关键词 + 补充；AI 一次生成主配方与次要配方；两份分开保存。
+ */
 (function () {
   'use strict';
 
@@ -8,24 +10,32 @@
   const AI = window.CoffeeAI;
   const Lib = window.CoffeeLibrary;
   const Share = window.CoffeeShare;
+  const Common = window.CoffeeCommon;
 
-  const DRAFT_KEY = 'coffee.draft.v1';
+  const DRAFT_KEY = 'coffee.draft.v3';
+  const OLD_DRAFT_KEY = 'coffee.draft.v1';
   const $ = function (sel) { return document.querySelector(sel); };
   const $$ = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
+
+  const PRESETS = {
+    'deepseek-reasoner': { endpoint: 'https://api.deepseek.com', model: 'deepseek-reasoner' },
+    'deepseek-chat': { endpoint: 'https://api.deepseek.com', model: 'deepseek-chat' }
+  };
 
   const state = {
     view: 'composer',
     prevView: 'composer',
     recipes: [],
-    preview: null,
-    editingId: null,
+    pair: null,
     current: null,
     search: '',
     settings: null,
     imageTarget: null,
     infoTarget: null,
     conditions: [],
+    common: [],
     generating: false,
+    savedIds: {},
     draftTimer: null,
     saveTimer: null,
     toastTimer: null
@@ -56,6 +66,12 @@
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
+  function normKey(value) {
+    return String(value || '').trim().toLowerCase()
+      .replace(/[\u3000\s]+/g, '')
+      .replace(/[，。,.、；;：:！!？?（）()\[\]【】"'“”‘’]/g, '');
+  }
+
   function showView(name) {
     if (name !== state.view) state.prevView = state.view;
     state.view = name;
@@ -69,35 +85,31 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function roleName(role) { return role === 'secondary' ? '次要配方' : '主配方'; }
+
   /* ---------------- 条件 ---------------- */
+  function blankCondition(keyword) {
+    return { id: uid(), label: keyword || '', value: '', images: [] };
+  }
+
   function defaultConditions() {
-    return ['咖啡机', '磨豆机', '咖啡豆', '牛奶'].map(function (label) {
-      return { id: uid(), label: label, value: '', images: [] };
-    });
+    return [blankCondition(), blankCondition()];
   }
 
   function ensureConditionRows() {
-    const labels = ['咖啡机', '磨豆机', '咖啡豆', '牛奶'];
-    const have = {};
-    state.conditions.forEach(function (c) { have[c.label] = true; });
-    labels.forEach(function (label) {
-      if (!have[label]) state.conditions.push({ id: uid(), label: label, value: '', images: [] });
-    });
-    if (state.conditions.length < 4) {
-      while (state.conditions.length < 4) state.conditions.push({ id: uid(), label: '', value: '', images: [] });
-    }
+    if (!state.conditions.length) state.conditions = defaultConditions();
+    while (state.conditions.length < 2) state.conditions.push(blankCondition());
   }
 
   function saveDraft() {
     clearTimeout(state.draftTimer);
     state.draftTimer = setTimeout(function () {
       const data = {
-        freeText: $('#free-text') ? $('#free-text').value : '',
         conditions: state.conditions.map(function (c) {
           return {
             label: c.label, value: c.value,
             known: c.known || null,
-            images: c.images.map(function (i) { return { name: i.name, caption: i.caption }; })
+            images: (c.images || []).map(function (i) { return { name: i.name, caption: i.caption }; })
           };
         })
       };
@@ -108,20 +120,16 @@
   function loadDraft() {
     let data = null;
     try {
-      const raw = localStorage.getItem(DRAFT_KEY);
+      const raw = localStorage.getItem(DRAFT_KEY) || localStorage.getItem(OLD_DRAFT_KEY);
       if (raw) data = JSON.parse(raw);
     } catch (err) { data = null; }
-    if (!data) {
-      state.conditions = defaultConditions();
-      return;
-    }
-    $('#free-text').value = data.freeText || '';
+    if (!data) { state.conditions = defaultConditions(); return; }
     if (Array.isArray(data.conditions) && data.conditions.length) {
       state.conditions = data.conditions.map(function (c) {
         return {
           id: uid(),
-          label: c.label || '',
-          value: c.value || '',
+          label: c.label || c.keyword || '',
+          value: c.value || c.detail || '',
           known: c.known || null,
           images: (c.images || []).map(function (i) {
             return { dataUrl: '', name: i.name || '', caption: i.caption || '' };
@@ -131,12 +139,17 @@
     } else {
       state.conditions = defaultConditions();
     }
+    // v1 草稿只有一个 freeText：迁移成一条“饮品”条件，避免旧草稿丢失
+    if (data.freeText && String(data.freeText).trim()) {
+      state.conditions.unshift(blankCondition('饮品'));
+      state.conditions[0].value = String(data.freeText).trim();
+    }
     ensureConditionRows();
   }
 
   function renderConditionImages(c, wrap) {
     wrap.innerHTML = '';
-    c.images.forEach(function (img, index) {
+    (c.images || []).forEach(function (img, index) {
       const thumb = node('div', 'thumb');
       if (img.dataUrl) {
         const im = node('img');
@@ -144,8 +157,7 @@
         im.alt = img.caption || img.name || '商品图片';
         thumb.appendChild(im);
       } else {
-        const ph = node('div', 'cap', '图片仅本次会话保留');
-        thumb.appendChild(ph);
+        thumb.appendChild(node('div', 'cap', '图片仅本次会话保留'));
       }
       const cap = node('input', 'cap');
       cap.type = 'text';
@@ -169,7 +181,9 @@
   }
 
   function matchedLibrary(c) {
-    return Lib && c.value ? Lib.match(c.value, c.label) : null;
+    if (!Lib) return null;
+    const text = String(c.value || '').trim() || String(c.label || '').trim();
+    return text ? Lib.match(text, c.label) : null;
   }
 
   function renderInfoButton(c, wrap) {
@@ -196,10 +210,8 @@
     const dl = $('#info-specs');
     dl.innerHTML = '';
     (entry.specs || []).forEach(function (s) {
-      const dt = node('dt', '', s.label);
-      const dd = node('dd', '', s.value);
-      dl.appendChild(dt);
-      dl.appendChild(dd);
+      dl.appendChild(node('dt', '', s.label));
+      dl.appendChild(node('dd', '', s.value));
     });
     $('#info-notes').textContent = entry.notes || '';
     $('#info-send').checked = !c.known || c.known.enabled !== false;
@@ -228,6 +240,117 @@
     saveDraft();
   }
 
+  /* 历史里同关键词出现过的补充说明，按次数和最近使用排序 */
+  function detailSuggestions(keyword) {
+    const key = normKey(keyword);
+    if (!key) return [];
+    const map = {};
+    (state.recipes || []).forEach(function (r) {
+      const conds = (r.inputs && r.inputs.conditions) || [];
+      conds.forEach(function (c) {
+        const k = normKey(c.label || c.keyword);
+        if (k !== key) return;
+        const v = String(c.value || c.detail || '').trim();
+        if (!v) return;
+        if (!map[v]) map[v] = { value: v, count: 0, last: 0 };
+        map[v].count += 1;
+        map[v].last = Math.max(map[v].last, Date.parse(r.updatedAt || r.createdAt) || 0);
+      });
+    });
+    return Object.keys(map).map(function (k) { return map[k]; })
+      .sort(function (a, b) { return b.count - a.count || b.last - a.last; })
+      .slice(0, 8);
+  }
+
+  function refreshDetailMenu(c, dom) {
+    const items = detailSuggestions(c.label);
+    dom.menu.innerHTML = '';
+    if (!items.length) {
+      dom.btn.classList.add('hidden');
+      dom.menu.classList.add('hidden');
+      return;
+    }
+    dom.btn.classList.remove('hidden');
+    items.forEach(function (it) {
+      const b = node('button', 'cond-detail-item', it.value);
+      b.type = 'button';
+      b.title = '填入这条历史补充';
+      b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      b.addEventListener('click', function () {
+        c.value = it.value;
+        dom.input.value = it.value;
+        dom.menu.classList.add('hidden');
+        renderInfoButton(c, dom.info);
+        saveDraft();
+        dom.input.focus();
+      });
+      dom.menu.appendChild(b);
+    });
+  }
+
+  function commonOf(c) {
+    return Common ? Common.has({ label: c.label, value: c.value }) : false;
+  }
+
+  function updateCommonBtn(btn, c) {
+    const active = commonOf(c);
+    btn.textContent = active ? '★ 已常用' : '☆ 常用';
+    btn.classList.toggle('active', active);
+    btn.title = active ? '从常用条件移除（缓存前缀）' : '存为常用条件（放进缓存前缀）';
+  }
+
+  function renderCommon() {
+    const wrap = $('#common-bar');
+    if (!wrap) return;
+    const list = state.common || [];
+    wrap.innerHTML = '';
+    const head = node('div', 'common-head');
+    head.appendChild(node('span', 'common-title', '常用条件（缓存前缀）'));
+    head.appendChild(node('span', 'common-count', list.length ? list.length + ' 条' : '空'));
+    wrap.appendChild(head);
+    if (!list.length) {
+      wrap.appendChild(node('p', 'hint', '还没有常用条件。填好一行后点「☆ 常用」，之后每次生成都会把它放进固定前缀。'));
+      return;
+    }
+    const chips = node('div', 'common-chips');
+    list.forEach(function (item) {
+      const chip = node('span', 'common-chip');
+      const label = node('button', 'common-chip-main', (item.label || '补充') + (item.value ? ' · ' + item.value : ''));
+      label.type = 'button';
+      label.title = '填入一个条件';
+      label.addEventListener('click', function () {
+        const exists = state.conditions.find(function (c) {
+          return normKey(c.label) === normKey(item.label) && normKey(c.value) === normKey(item.value);
+        });
+        if (exists) {
+          const row = document.querySelector('.cond-row[data-id="' + exists.id + '"]');
+          const input = row && row.querySelector('.cond-label');
+          if (input) input.focus();
+          return;
+        }
+        const c = blankCondition(item.label);
+        c.value = item.value || '';
+        c.known = item.known || null;
+        state.conditions.push(c);
+        renderConditions();
+        saveDraft();
+      });
+      const rm = node('button', 'common-chip-remove', '×');
+      rm.type = 'button';
+      rm.title = '从常用条件移除';
+      rm.setAttribute('aria-label', '移除常用条件 ' + (item.label || ''));
+      rm.addEventListener('click', function () {
+        state.common = Common.remove(item.id);
+        renderCommon();
+        renderConditions();
+      });
+      chip.appendChild(label);
+      chip.appendChild(rm);
+      chips.appendChild(chip);
+    });
+    wrap.appendChild(chips);
+  }
+
   function renderConditions() {
     const wrap = $('#conditions');
     wrap.innerHTML = '';
@@ -237,28 +360,72 @@
 
       const label = node('input', 'text-input cond-label');
       label.type = 'text';
-      label.placeholder = '条件名';
+      label.placeholder = '关键词';
       label.value = c.label || '';
       label.setAttribute('list', 'label-suggestions');
-      label.setAttribute('aria-label', '条件名称');
-      label.addEventListener('input', function () {
-        c.label = label.value;
-        renderInfoButton(c, info);
-        saveDraft();
-      });
+      label.setAttribute('aria-label', '条件关键词');
 
+      const detailWrap = node('div', 'cond-detail-wrap');
       const value = node('input', 'text-input cond-value');
       value.type = 'text';
-      value.placeholder = '型号 / 品种';
+      value.placeholder = '补充';
       value.value = c.value || '';
-      value.setAttribute('aria-label', '条件内容');
+      value.setAttribute('aria-label', '条件补充');
+      const toggle = node('button', 'cond-detail-toggle', '▾');
+      toggle.type = 'button';
+      toggle.title = '从历史记录选择同关键词的补充';
+      toggle.setAttribute('aria-label', '选择历史补充');
+      const menu = node('div', 'cond-detail-menu hidden');
+      detailWrap.appendChild(value);
+      detailWrap.appendChild(toggle);
+      detailWrap.appendChild(menu);
+
+      const info = node('div', 'cond-info-wrap');
+      const dom = { menu: menu, btn: toggle, input: value, info: info };
+      const commonBtn = node('button', 'cond-common');
+      commonBtn.type = 'button';
+      updateCommonBtn(commonBtn, c);
+      commonBtn.addEventListener('click', function () {
+        if (!String(c.label || '').trim() && !String(c.value || '').trim()) {
+          showToast('先填关键词或补充，再存为常用', 'error');
+          return;
+        }
+        const res = Common.toggle({ label: c.label, value: c.value, known: c.known });
+        state.common = res.items;
+        renderCommon();
+        updateCommonBtn(commonBtn, c);
+        showToast(res.active ? '已存为常用条件，会进入缓存前缀' : '已从常用条件移除');
+      });
+
+      label.addEventListener('input', function () {
+        c.label = label.value;
+        refreshDetailMenu(c, dom);
+        renderInfoButton(c, info);
+        updateCommonBtn(commonBtn, c);
+        saveDraft();
+      });
       value.addEventListener('input', function () {
         c.value = value.value;
         renderInfoButton(c, info);
+        updateCommonBtn(commonBtn, c);
         saveDraft();
       });
+      toggle.addEventListener('click', function (e) {
+        e.stopPropagation();
+        refreshDetailMenu(c, dom);
+        if (!detailSuggestions(c.label).length) return;
+        const open = !menu.classList.contains('hidden');
+        $$('.cond-detail-menu').forEach(function (m) { m.classList.add('hidden'); });
+        if (!open) menu.classList.remove('hidden');
+      });
+      value.addEventListener('focus', function () {
+        refreshDetailMenu(c, dom);
+        if (detailSuggestions(c.label).length && menu.classList.contains('hidden')) {
+          // 不自动弹出，避免挡住键盘；点右侧 ▾ 才展开
+        }
+      });
 
-      const info = node('div', 'cond-info-wrap');
+      refreshDetailMenu(c, dom);
       renderInfoButton(c, info);
 
       const attach = node('button', 'icon-btn', '📷');
@@ -267,7 +434,7 @@
       attach.setAttribute('aria-label', '为「' + (c.label || '条件') + '」导入商品图片');
       attach.addEventListener('click', function () {
         state.imageTarget = c.id;
-        if (c.images.length >= 3) { showToast('每个条件最多 3 张图片', 'error'); return; }
+        if ((c.images || []).length >= 3) { showToast('每个条件最多 3 张图片', 'error'); return; }
         $('#file-image').click();
       });
 
@@ -277,6 +444,7 @@
       rm.setAttribute('aria-label', '删除条件');
       rm.addEventListener('click', function () {
         state.conditions = state.conditions.filter(function (x) { return x.id !== c.id; });
+        ensureConditionRows();
         renderConditions();
         saveDraft();
       });
@@ -284,43 +452,60 @@
       const images = node('div', 'cond-images');
       renderConditionImages(c, images);
 
+      const actions = node('div', 'cond-actions');
+      actions.appendChild(commonBtn);
+      actions.appendChild(info);
+
       row.appendChild(label);
-      row.appendChild(value);
+      row.appendChild(detailWrap);
       row.appendChild(attach);
       row.appendChild(rm);
-      row.appendChild(info);
+      row.appendChild(actions);
       row.appendChild(images);
       wrap.appendChild(row);
     });
   }
 
-  function addCondition() {
-    state.conditions.push({ id: uid(), label: '', value: '', images: [] });
+  function addCondition(keyword) {
+    const c = blankCondition(keyword || '');
+    state.conditions.push(c);
     renderConditions();
+    saveDraft();
     const rows = $$('.cond-row');
     const last = rows[rows.length - 1];
     if (last) {
-      const input = last.querySelector('.cond-label');
+      const input = last.querySelector(keyword ? '.cond-value' : '.cond-label');
       if (input) input.focus();
     }
   }
 
+  function quickAdd(keyword) {
+    const found = state.conditions.find(function (c) { return normKey(c.label) === normKey(keyword); });
+    if (found) {
+      const row = document.querySelector('.cond-row[data-id="' + found.id + '"]');
+      const input = row && row.querySelector('.cond-value');
+      if (input) input.focus();
+      return;
+    }
+    addCondition(keyword);
+  }
+
   function collectInput() {
     const conditions = state.conditions
-      .filter(function (c) { return String(c.value || '').trim(); })
+      .filter(function (c) { return String(c.label || '').trim() || String(c.value || '').trim(); })
       .map(function (c) {
         return {
-          key: String(c.label || '').trim() || '其他',
-          label: String(c.label || '').trim() || '其他',
+          key: String(c.label || '').trim() || '补充',
+          label: String(c.label || '').trim() || '补充',
           value: String(c.value || '').trim(),
           known: c.known && c.known.enabled !== false ? {
             id: c.known.id, label: c.known.label, kind: c.known.kind,
             specs: (c.known.specs || []).slice(), notes: c.known.notes || ''
           } : null,
-          images: c.images.filter(function (i) { return i.dataUrl || i.caption; })
+          images: (c.images || []).filter(function (i) { return i.dataUrl || i.caption; })
         };
       });
-    return { freeText: $('#free-text').value.trim(), conditions: conditions };
+    return { conditions: conditions, common: (state.common || []).slice() };
   }
 
   /* ---------------- 图片 ---------------- */
@@ -362,6 +547,7 @@
   async function onPickImages(files) {
     const target = state.conditions.find(function (c) { return c.id === state.imageTarget; });
     if (!target) return;
+    target.images = target.images || [];
     const room = 3 - target.images.length;
     if (room <= 0) { showToast('每个条件最多 3 张图片', 'error'); return; }
     const list = Array.prototype.slice.call(files, 0, room);
@@ -379,13 +565,6 @@
   }
 
   /* ---------------- 配方渲染 ---------------- */
-  function pill(label, value) {
-    const p = node('span', 'param-pill');
-    p.appendChild(node('b', null, label + '：'));
-    p.appendChild(document.createTextNode(value));
-    return p;
-  }
-
   function collectImages(recipe) {
     const out = [];
     const conds = (recipe.inputs && recipe.inputs.conditions) || [];
@@ -549,22 +728,161 @@
     }
   }
 
-  function renderPreview() {
-    const r = state.preview;
-    if (!r) return;
-    $('#preview').classList.remove('hidden');
-    $('#recipe-name').value = r.name || '';
-    $('#preview-drink').textContent = r.drink ? r.drink.name : '';
-    $('#preview-summary').textContent = r.summary || '';
-    renderRecipeBody($('#preview-body'), r);
-    const hint = [];
-    if (r.ai) hint.push('由 ' + (r.ai.model || 'API') + ' 生成');
-    hint.push(state.editingId ? '修改会自动保存' : '已自动保存到本机');
-    $('#preview-hint').textContent = hint.join(' · ');
+  function isSaved(recipe) {
+    if (!recipe) return false;
+    return !!state.savedIds[recipe.id] || state.recipes.some(function (r) { return r.id === recipe.id; });
   }
 
-  /* ---------------- 生成 / 自动保存 ---------------- */
-  async function onGenerate(overwrite) {
+  function updatePairStatus() {
+    ['main', 'secondary'].forEach(function (role) {
+      const card = document.querySelector('.pair-card[data-role="' + role + '"]');
+      if (!card || !state.pair || !state.pair[role]) return;
+      const r = state.pair[role];
+      const saved = isSaved(r);
+      const status = card.querySelector('.pair-status');
+      if (status) status.textContent = saved ? '已保存到本机 · 修改名称会自动更新' : '尚未保存 · 可单独保存或换一版';
+      const saveBtn = card.querySelector('.pair-save');
+      if (saveBtn) saveBtn.textContent = saved ? '更新' : '保存';
+      const del = card.querySelector('.pair-delete');
+      if (del) del.classList.toggle('hidden', !saved);
+    });
+  }
+
+  function makePairCard(role) {
+    const r = state.pair && state.pair[role];
+    if (!r) return null;
+    const card = node('article', 'pair-card pair-' + role);
+    card.dataset.role = role;
+
+    const head = node('div', 'pair-card-head');
+    head.appendChild(node('span', 'role-badge ' + role, roleName(role)));
+    if (r.drink && r.drink.name) head.appendChild(node('span', 'badge', r.drink.name));
+    card.appendChild(head);
+
+    if (role === 'secondary' && (r.usedConditions || []).length) {
+      card.appendChild(node('p', 'pair-used', '使用条件：' + r.usedConditions.join('、')));
+    }
+
+    const nameLabel = node('label', 'field-label', '配方名称（AI 起的，可改）');
+    card.appendChild(nameLabel);
+    const nameInput = node('input', 'text-input pair-name');
+    nameInput.type = 'text';
+    nameInput.maxLength = 80;
+    nameInput.value = r.name || '';
+    nameInput.setAttribute('aria-label', roleName(role) + '名称');
+    nameInput.addEventListener('input', function () {
+      if (state.pair && state.pair[role]) state.pair[role].name = nameInput.value;
+      r.name = nameInput.value;
+      if (isSaved(r)) scheduleNameSave(role);
+    });
+    card.appendChild(nameInput);
+
+    if (r.summary) card.appendChild(node('p', 'pair-summary', r.summary));
+
+    const body = node('div', 'pair-body');
+    renderRecipeBody(body, r);
+    card.appendChild(body);
+
+    const actions = node('div', 'preview-actions');
+    const save = node('button', 'primary pair-save', isSaved(r) ? '更新' : '保存');
+    save.type = 'button';
+    save.addEventListener('click', function () { saveRecipe(role); });
+    actions.appendChild(save);
+
+    const poster = node('button', 'secondary', '生成长图');
+    poster.type = 'button';
+    poster.addEventListener('click', function () { shareImage(r); });
+    actions.appendChild(poster);
+
+    const copy = node('button', 'ghost', '复制文本');
+    copy.type = 'button';
+    copy.addEventListener('click', function () { copyText(E.toText(r)); });
+    actions.appendChild(copy);
+
+    const del = node('button', 'ghost danger-text pair-delete', '删除');
+    del.type = 'button';
+    del.classList.toggle('hidden', !isSaved(r));
+    del.addEventListener('click', function () { deleteRecipe(role); });
+    actions.appendChild(del);
+    card.appendChild(actions);
+
+    card.appendChild(node('p', 'hint pair-status', isSaved(r) ? '已保存到本机 · 修改名称会自动更新' : '尚未保存 · 可单独保存或换一版'));
+    return card;
+  }
+
+  function renderPair() {
+    const list = $('#pair-list');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!state.pair) { $('#preview').classList.add('hidden'); return; }
+    $('#preview').classList.remove('hidden');
+    const main = makePairCard('main');
+    if (main) list.appendChild(main);
+    const secondary = makePairCard('secondary');
+    if (secondary) list.appendChild(secondary);
+    if (!secondary) {
+      const box = node('div', 'pair-empty');
+      box.appendChild(node('b', null, '这次没有次要配方'));
+      const n = (state.pair.inputs && state.pair.inputs.conditions || []).length;
+      box.appendChild(node('p', 'hint', n < 2
+        ? '再加一个条件后重新生成，AI 会用至少两条条件给一杯新建议。'
+        : 'AI 这次没有给出次要配方，可以换一版试试。'));
+      list.appendChild(box);
+    }
+    const model = (state.pair.main && state.pair.main.ai && state.pair.main.ai.model) || 'API';
+    const savedCount = ['main', 'secondary'].filter(function (role) { return state.pair[role] && isSaved(state.pair[role]); }).length;
+    $('#preview-hint').textContent = '由 ' + model + ' 生成 · 共 ' + (state.pair.secondary ? 2 : 1) + ' 份 · 已保存 ' + savedCount + ' 份';
+  }
+
+  async function saveRecipe(role) {
+    const r = state.pair && state.pair[role];
+    if (!r) return;
+    const card = document.querySelector('.pair-card[data-role="' + role + '"]');
+    const nameInput = card && card.querySelector('.pair-name');
+    const name = String((nameInput && nameInput.value) || r.name || '').trim();
+    if (!name) { showToast('给' + roleName(role) + '起个名字', 'error'); if (nameInput) nameInput.focus(); return; }
+    try {
+      const rec = Object.assign({}, r, { name: name, updatedAt: new Date().toISOString() });
+      rec.contentText = E.contentText(rec);
+      await Store.put(rec);
+      state.pair[role] = rec;
+      state.savedIds[rec.id] = true;
+      await refreshHistory();
+      updatePairStatus();
+      showToast('已保存「' + name + '」');
+    } catch (err) {
+      showToast('保存失败：' + (err.message || err), 'error');
+    }
+  }
+
+  function scheduleNameSave(role) {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = setTimeout(async function () {
+      const r = state.pair && state.pair[role];
+      if (!r || !isSaved(r)) return;
+      try {
+        const rec = Object.assign({}, r, { updatedAt: new Date().toISOString() });
+        rec.contentText = E.contentText(rec);
+        await Store.put(rec);
+        state.pair[role] = rec;
+        await refreshHistory();
+      } catch (err) { console.error(err); }
+    }, 500);
+  }
+
+  async function deleteRecipe(role) {
+    const r = state.pair && state.pair[role];
+    if (!r) return;
+    if (!window.confirm('删除「' + (r.name || roleName(role)) + '」？此操作不可撤销。')) return;
+    if (isSaved(r)) await Store.remove(r.id);
+    delete state.savedIds[r.id];
+    await refreshHistory();
+    updatePairStatus();
+    showToast('已删除');
+  }
+
+  /* ---------------- 生成 ---------------- */
+  async function onGenerate() {
     if (state.generating) return;
     const input = collectInput();
     const s = state.settings || Store.getSettings();
@@ -573,25 +891,17 @@
       showView('settings');
       return;
     }
-    const keepId = overwrite && state.preview ? state.preview.id : null;
     const btn = $('#btn-generate');
     const oldText = btn.textContent;
     state.generating = true;
     btn.disabled = true;
     btn.textContent = '生成中…';
+    $('#btn-regen-pair').disabled = true;
     try {
-      const r = await AI.generate(input, s);
-      if (keepId) {
-        const old = await Store.get(keepId);
-        r.id = keepId;
-        r.createdAt = old ? old.createdAt : r.createdAt;
-      }
-      state.preview = r;
-      state.editingId = keepId || null;
-      const nameInput = $('#recipe-name');
-      if (nameInput) nameInput.value = r.name || '';
-      await persistPreview(false);
-      renderPreview();
+      const pair = await AI.generate(input, s);
+      state.pair = pair;
+      state.savedIds = {};
+      renderPair();
       setTimeout(function () {
         const el = $('#preview');
         if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -604,65 +914,14 @@
       state.generating = false;
       btn.disabled = false;
       btn.textContent = oldText;
+      $('#btn-regen-pair').disabled = false;
     }
   }
 
-  async function persistPreview(announce) {
-    const r = state.preview;
-    if (!r) return null;
-    const name = ($('#recipe-name') && $('#recipe-name').value || '').trim() || r.name;
-    if (!name) throw new Error('配方还没有名字');
-    const now = new Date().toISOString();
-    const rec = Object.assign({}, r, { name: name, updatedAt: now });
-    rec.contentText = E.contentText(rec);
-    await Store.put(rec);
-    state.preview = rec;
-    state.editingId = rec.id;
-    await refreshHistory();
-    if (announce) showToast('已保存');
-    return rec;
-  }
-
-  function scheduleNameSave() {
-    clearTimeout(state.saveTimer);
-    state.saveTimer = setTimeout(function () {
-      if (!state.preview || !state.editingId) return;
-      persistPreview(false).catch(function (err) { console.error(err); });
-    }, 500);
-  }
-
-  async function onDone() {
-    if (!state.preview) return;
-    if (!($('#recipe-name').value || '').trim()) {
-      showToast('给这杯起个名字', 'error');
-      $('#recipe-name').focus();
-      return;
-    }
-    try {
-      await persistPreview(false);
-      showToast('已保存到本机');
-      showView('history');
-    } catch (err) {
-      showToast(err.message || '保存失败', 'error');
-    }
-  }
-
-  async function onRegen() {
-    if (!state.preview || state.generating) return;
-    if (!window.confirm('重新生成会用新结果覆盖当前配方，确定吗？')) return;
-    await onGenerate(true);
-  }
-
-  async function onDeletePreview() {
-    if (!state.preview) return;
-    if (!window.confirm('删除「' + (state.preview.name || '这杯') + '」？此操作不可撤销。')) return;
-    if (state.editingId) await Store.remove(state.editingId);
-    state.preview = null;
-    state.editingId = null;
-    $('#preview').classList.add('hidden');
-    await refreshHistory();
-    showToast('已删除');
-    showView('history');
+  function onRegenPair() {
+    if (!state.pair) { onGenerate(); return; }
+    if (!window.confirm('换一版会替换当前预览，已保存的配方不受影响。继续吗？')) return;
+    onGenerate();
   }
 
   function copyText(text) {
@@ -732,7 +991,7 @@
       empty.classList.remove('hidden');
       empty.innerHTML = '';
       empty.appendChild(node('p', null, '还没有配方。'));
-      empty.appendChild(node('p', 'hint', '回到新建，写一句想喝的，点「生成配方」。'));
+      empty.appendChild(node('p', 'hint', '回到新建，填几个条件，点「生成配方」。'));
       $('#search-meta').textContent = '';
       return;
     }
@@ -764,8 +1023,11 @@
       snippet.innerHTML = S.highlight(item.snippet || r.summary || '', q);
       card.appendChild(snippet);
       const tags = node('div', 'hc-tags');
-      (r.tags || []).slice(0, 4).forEach(function (t) { tags.appendChild(node('span', 'hc-tag', t)); });
-      if (r.ai) tags.appendChild(node('span', 'hc-tag', 'AI'));
+      if (r.role === 'secondary') tags.appendChild(node('span', 'hc-tag role-tag', '次要配方'));
+      else tags.appendChild(node('span', 'hc-tag role-tag', '主配方'));
+      (r.tags || []).filter(function (t) { return t !== '主配方' && t !== '次要配方'; }).slice(0, 3).forEach(function (t) {
+        tags.appendChild(node('span', 'hc-tag', t));
+      });
       card.appendChild(tags);
       card.addEventListener('click', function () { openDetail(r.id); });
       list.appendChild(card);
@@ -783,16 +1045,23 @@
 
     const meta = node('div', 'detail-meta');
     meta.appendChild(node('span', null, formatDate(r.updatedAt || r.createdAt)));
+    meta.appendChild(node('span', null, roleName(r.role)));
     if (r.drink && r.drink.name) meta.appendChild(node('span', null, r.drink.name));
     meta.appendChild(node('span', null, r.ai ? ('API 生成 · ' + (r.ai.model || '')) : 'API 生成'));
     body.appendChild(meta);
 
+    if (r.role === 'secondary' && (r.usedConditions || []).length) {
+      body.appendChild(node('p', 'pair-used', '使用条件：' + r.usedConditions.join('、')));
+    }
     if (r.summary) body.appendChild(node('p', 'preview-summary', r.summary));
     const content = node('div');
     renderRecipeBody(content, r);
     body.appendChild(content);
 
     const actions = node('div', 'detail-actions-row');
+    const poster = node('button', 'secondary', '生成长图');
+    poster.type = 'button';
+    poster.addEventListener('click', function () { shareImage(r); });
     const copy = node('button', 'secondary', '复制文本');
     copy.type = 'button';
     copy.addEventListener('click', function () { copyText(E.toText(r)); });
@@ -801,9 +1070,6 @@
     exp.addEventListener('click', function () {
       downloadBlob(new Blob([E.toText(r)], { type: 'text/plain;charset=utf-8' }), safeName(r.name) + '.txt');
     });
-    const poster = node('button', 'secondary', '生成长图');
-    poster.type = 'button';
-    poster.addEventListener('click', function () { shareImage(r); });
     actions.appendChild(poster);
     actions.appendChild(copy);
     actions.appendChild(exp);
@@ -813,29 +1079,28 @@
   }
 
   function editCurrent() {
-    const r = state.current || state.preview;
+    const r = state.current;
     if (!r) return;
-    state.preview = r;
-    state.editingId = r.id;
     const conds = (r.inputs && r.inputs.conditions) || [];
     if (conds.length) {
       state.conditions = conds.map(function (c) {
         return {
           id: uid(),
-          label: c.label || c.key || '',
-          value: c.value || '',
+          label: c.label || c.keyword || '',
+          value: c.value || c.detail || '',
           known: c.known || null,
           images: (c.images || []).slice()
         };
       });
     }
     ensureConditionRows();
-    $('#free-text').value = (r.inputs && r.inputs.freeText) || '';
+    state.pair = null;
+    state.savedIds = {};
     renderConditions();
-    renderPreview();
+    renderPair();
     showView('composer');
     setTimeout(function () {
-      $('#preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('#conditions').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 40);
   }
 
@@ -845,28 +1110,51 @@
     if (!window.confirm('删除「' + r.name + '」？此操作不可撤销。')) return;
     await Store.remove(r.id);
     state.current = null;
-    state.preview = null;
-    state.editingId = null;
+    state.pair = null;
+    state.savedIds = {};
     await refreshHistory();
     showToast('已删除');
     showView('history');
   }
 
   /* ---------------- 设置 ---------------- */
+  const PRESET_LABELS = {
+    'deepseek-reasoner': 'DeepSeek · deepseek-reasoner（推理）',
+    'deepseek-chat': 'DeepSeek · deepseek-chat（快速）'
+  };
+
+  function syncPreset() {
+    const model = ($('#set-model').value || '').trim();
+    const endpoint = ($('#set-endpoint').value || '').trim().replace(/\/+$/, '');
+    let hit = 'custom';
+    Object.keys(PRESETS).forEach(function (key) {
+      if (PRESETS[key].model === model && PRESETS[key].endpoint.replace(/\/+$/, '') === endpoint) hit = key;
+    });
+    $('#model-preset').value = hit;
+  }
+
   function loadSettingsForm() {
     const s = state.settings || Store.getSettings();
     state.settings = s;
     $('#set-endpoint').value = s.endpoint || '';
-    $('#set-model').value = s.model || '';
+    $('#set-model').value = s.model || 'deepseek-reasoner';
     $('#set-key').value = s.apiKey || '';
+    syncPreset();
     $('#ai-test-result').textContent = '';
+  }
+
+  function applyPreset() {
+    const key = $('#model-preset').value;
+    if (key === 'custom' || !PRESETS[key]) return;
+    $('#set-endpoint').value = PRESETS[key].endpoint;
+    $('#set-model').value = PRESETS[key].model;
   }
 
   function formSettings() {
     return {
       provider: 'api',
       endpoint: $('#set-endpoint').value.trim() || 'https://api.deepseek.com',
-      model: $('#set-model').value.trim() || 'deepseek-chat',
+      model: $('#set-model').value.trim() || 'deepseek-reasoner',
       apiKey: $('#set-key').value.trim()
     };
   }
@@ -874,7 +1162,7 @@
   function saveSettingsForm() {
     const s = formSettings();
     if (!/^https?:\/\//i.test(s.endpoint)) { showToast('接口地址要以 http:// 或 https:// 开头', 'error'); return; }
-    if (!s.apiKey) { showToast('必须填写 API Key', 'error'); return; }
+    if (!s.apiKey) { showToast('必须填写 DeepSeek API Key', 'error'); return; }
     state.settings = Store.saveSettings(s);
     refreshSetupBanner();
     showToast('设置已保存');
@@ -889,10 +1177,10 @@
   async function testAI() {
     const s = formSettings();
     const out = $('#ai-test-result');
-    if (!s.apiKey) { out.textContent = '先填写 API Key。'; return; }
+    if (!s.apiKey) { out.textContent = '先填写 DeepSeek API Key。'; return; }
     out.textContent = '测试中…';
     const r = await AI.testConnection(s);
-    out.textContent = r.ok ? '连接成功。' : r.error;
+    out.textContent = r.ok ? ('连接成功 · ' + (r.model || 'deepseek-reasoner')) : r.error;
   }
 
   async function updateStorageInfo() {
@@ -912,8 +1200,7 @@
   function dataUrlBytes(dataUrl) {
     const idx = String(dataUrl).indexOf(',');
     if (idx < 0) return null;
-    const base64 = dataUrl.slice(idx + 1);
-    const bin = atob(base64);
+    const bin = atob(dataUrl.slice(idx + 1));
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
@@ -930,7 +1217,7 @@
     const recipes = await Store.all();
     if (!recipes.length) { showToast('还没有配方可导出', 'error'); return; }
     const files = {};
-    const data = { app: 'coffee-recipes', version: 2, exportedAt: new Date().toISOString(), recipes: [] };
+    const data = { app: 'coffee-recipes', version: 3, exportedAt: new Date().toISOString(), recipes: [] };
     for (const r of recipes) {
       const copy = JSON.parse(JSON.stringify(r));
       const conds = (copy.inputs && copy.inputs.conditions) || [];
@@ -1001,27 +1288,24 @@
   /* ---------------- 事件绑定 ---------------- */
   function bind() {
     $('#btn-home').addEventListener('click', function () {
-      state.editingId = null;
-      state.preview = null;
+      state.pair = null;
       state.current = null;
-      $('#preview').classList.add('hidden');
+      state.savedIds = {};
+      renderPair();
       showView('composer');
     });
     $('#btn-history').addEventListener('click', function () { showView('history'); });
     $('#btn-settings').addEventListener('click', function () { showView('settings'); });
     $('#btn-settings-back').addEventListener('click', function () { showView(state.prevView === 'settings' ? 'composer' : state.prevView); });
-    $('#btn-new-from-history').addEventListener('click', function () { showView('composer'); });
-    $('#btn-add-cond').addEventListener('click', addCondition);
-    $('#btn-generate').addEventListener('click', function () { onGenerate(false); });
-    $('#btn-setup').addEventListener('click', function () { showView('settings'); });
-    $('#btn-done').addEventListener('click', onDone);
-    $('#btn-share-image').addEventListener('click', function () { shareImage(state.preview); });
-    $('#btn-regen').addEventListener('click', onRegen);
-    $('#btn-delete').addEventListener('click', onDeletePreview);
-    $('#recipe-name').addEventListener('input', scheduleNameSave);
-    $('#btn-copy').addEventListener('click', function () {
-      if (state.preview) copyText(E.toText(state.preview));
+    $('#btn-new-from-history').addEventListener('click', function () {
+      state.pair = null;
+      renderPair();
+      showView('composer');
     });
+    $('#btn-add-cond').addEventListener('click', function () { addCondition(''); });
+    $('#btn-generate').addEventListener('click', onGenerate);
+    $('#btn-regen-pair').addEventListener('click', onRegenPair);
+    $('#btn-setup').addEventListener('click', function () { showView('settings'); });
     $('#btn-back').addEventListener('click', function () { showView('history'); });
     $('#btn-detail-edit').addEventListener('click', editCurrent);
     $('#btn-detail-delete').addEventListener('click', deleteCurrent);
@@ -1037,17 +1321,12 @@
       if (files.length) onPickImages(files);
     });
 
-    $('#free-text').addEventListener('input', saveDraft);
-    $('#free-text').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); onGenerate(); }
-    });
-
-    const chips = ['冰拿铁', '热美式', '燕麦拿铁', '橙C美式', 'V60 手冲', '冷萃', '卡布奇诺'];
+    const chips = ['咖啡机', '磨豆机', '咖啡豆', '牛奶', '风味', '颜色', '冰热', '杯量'];
     const chipWrap = $('#quick-chips');
     chips.forEach(function (label) {
       const b = node('button', 'chip', label);
       b.type = 'button';
-      b.addEventListener('click', function () { $('#free-text').value = label; saveDraft(); $('#free-text').focus(); });
+      b.addEventListener('click', function () { quickAdd(label); });
       chipWrap.appendChild(b);
     });
 
@@ -1064,6 +1343,7 @@
       $('#search-input').focus();
     });
 
+    $('#model-preset').addEventListener('change', applyPreset);
     $('#btn-save-settings').addEventListener('click', saveSettingsForm);
     $('#btn-test-ai').addEventListener('click', testAI);
     $('#btn-toggle-key').addEventListener('click', function () {
@@ -1082,12 +1362,22 @@
     $('#btn-clear-all').addEventListener('click', async function () {
       if (!window.confirm('清空全部配方？建议先导出备份。此操作不可撤销。')) return;
       await Store.clear();
-      state.preview = null;
-      state.editingId = null;
+      state.pair = null;
       state.current = null;
+      state.savedIds = {};
       await refreshHistory();
       updateStorageInfo();
+      renderPair();
       showToast('已清空');
+    });
+
+    document.addEventListener('click', function (e) {
+      if (!e.target.closest || !e.target.closest('.cond-detail-wrap')) {
+        $$('.cond-detail-menu').forEach(function (m) { m.classList.add('hidden'); });
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeInfo();
     });
   }
 
@@ -1097,11 +1387,13 @@
       return;
     }
     state.settings = Store.getSettings();
+    state.common = Common ? Common.list() : [];
     loadDraft();
+    renderCommon();
     renderConditions();
     bind();
     await refreshHistory();
-    $('#app-version').textContent = E.VERSION || '2.0.0';
+    $('#app-version').textContent = '4.0.0';
     refreshSetupBanner();
 
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {

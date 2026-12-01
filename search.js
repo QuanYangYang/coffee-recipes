@@ -67,6 +67,8 @@
   function buildHaystack(recipe) {
     let hay = normalize([
       recipe.name,
+      recipe.role,
+      (recipe.usedConditions || []).join(' '),
       recipe.summary,
       recipe.drink && recipe.drink.name,
       recipe.recommendation && recipe.recommendation.reason,
@@ -80,7 +82,7 @@
       (recipe.tags || []).join(' '),
       recipe.contentText || '',
       ((recipe.inputs && recipe.inputs.conditions) || []).map(function (c) {
-        return c.label + ' ' + c.value + ' ' + ((c.images || []).map(function (i) { return i.caption || ''; }).join(' '));
+        return c.label + ' ' + c.value + ' ' + (c.known ? (c.known.label + ' ' + (c.known.specs || []).map(function (s) { return s.label + ' ' + s.value; }).join(' ')) : '') + ' ' + ((c.images || []).map(function (i) { return i.caption || ''; }).join(' '));
       }).join(' ')
     ].join(' '));
     for (const group of ALIASES) {

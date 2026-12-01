@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3b2418">
-<meta name="description" content="输入咖啡机、磨豆机、豆子与牛奶等条件，生成可执行的咖啡饮品配方；数据只存本机。">
-<title>咖啡配方生成器</title>
+<meta name="description" content="把设备、材料、风味、颜色、场景等条件整理成主配方与次要配方；数据只存本机。">
+<title>饮品配方生成</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -16,8 +16,8 @@
   <div class="brand">
     <span class="logo" aria-hidden="true">☕</span>
     <div class="brand-text">
-      <h1>咖啡配方生成器</h1>
-      <p id="subtitle">把条件变成配方</p>
+      <h1>饮品配方生成</h1>
+      <p id="subtitle">把条件变成主配方与次要配方</p>
     </div>
   </div>
   <nav class="header-actions" aria-label="主导航">
@@ -31,17 +31,11 @@
   <!-- 新建 -->
   <section id="view-composer" class="view" aria-labelledby="composer-title">
     <h2 id="composer-title" class="sr-only">新建配方</h2>
-    <div class="card hero">
-      <label class="field-label" for="free-text">想喝什么</label>
-      <input id="free-text" class="text-input big-input" type="text" maxlength="120" autocomplete="off"
-             placeholder="例如：冰拿铁、V60 手冲…">
-      <div class="quick-chips" id="quick-chips" aria-label="快速填入"></div>
-    </div>
 
     <div id="setup-banner" class="card setup-banner hidden" role="status">
       <div>
-        <strong>生成前需要配置 API</strong>
-        <p class="hint">每次生成都会调用你配置的 OpenAI 兼容接口，按你的账户计费；配方只存本机。</p>
+        <strong>生成前需要配置 DeepSeek</strong>
+        <p class="hint">配方由 DeepSeek 的 OpenAI 兼容接口生成，按你的账户计费；Key 只存本机，失败不保存。</p>
       </div>
       <button type="button" id="btn-setup" class="primary small">去设置</button>
     </div>
@@ -50,21 +44,25 @@
       <div class="section-head">
         <div>
           <h2>条件</h2>
-          <p class="hint">机器、磨豆机、咖啡豆、牛奶…知道的就填，留空也能生成。图片只作备注，不会上传。</p>
+          <p class="hint">每行两个输入：关键词 + 补充。关键词可以是设备、材料、风味、颜色、场景或任何提示词；条件越具体，配方越贴合。</p>
         </div>
         <button type="button" id="btn-add-cond" class="ghost small">＋ 添加条件</button>
       </div>
+      <div id="quick-chips" class="quick-chips" aria-label="常用关键词"></div>
+      <div id="common-bar" class="common-bar" aria-label="常用条件（缓存前缀）"></div>
       <div id="conditions" class="conditions"></div>
       <datalist id="label-suggestions">
         <option value="咖啡机"></option>
         <option value="磨豆机"></option>
         <option value="咖啡豆"></option>
         <option value="牛奶"></option>
-        <option value="糖浆"></option>
-        <option value="杯量"></option>
+        <option value="风味"></option>
+        <option value="颜色"></option>
         <option value="冰热"></option>
+        <option value="杯量"></option>
+        <option value="糖浆"></option>
         <option value="浓度"></option>
-        <option value="其他"></option>
+        <option value="场景"></option>
       </datalist>
     </div>
 
@@ -73,20 +71,14 @@
     </div>
 
     <section id="preview" class="card preview hidden" aria-live="polite">
-      <div class="preview-head">
-        <label class="field-label" for="recipe-name">配方名称</label>
-        <input id="recipe-name" class="text-input name-input" type="text" maxlength="80" placeholder="给这杯起个名字">
-        <span id="preview-drink" class="badge"></span>
+      <div class="pair-head">
+        <div>
+          <h2>生成结果</h2>
+          <p class="hint">主配方严格按条件；次要配方从条件里取至少两条给新建议。两份可分开保存，名称由 AI 生成、可修改。</p>
+        </div>
+        <button type="button" id="btn-regen-pair" class="secondary small">换一版</button>
       </div>
-      <p id="preview-summary" class="preview-summary"></p>
-      <div id="preview-body"></div>
-      <div class="preview-actions">
-        <button type="button" id="btn-done" class="primary">完成</button>
-        <button type="button" id="btn-share-image" class="secondary">生成长图</button>
-        <button type="button" id="btn-regen" class="secondary">重新生成</button>
-        <button type="button" id="btn-copy" class="ghost">复制文本</button>
-        <button type="button" id="btn-delete" class="ghost danger-text">删除这杯</button>
-      </div>
+      <div id="pair-list" class="pair-list"></div>
       <p class="hint" id="preview-hint"></p>
     </section>
   </section>
@@ -130,13 +122,19 @@
     </div>
 
     <div class="card">
-      <h3>API 生成</h3>
-      <p class="hint">配方由你配置的 OpenAI 兼容接口实时生成，按你的账户计费；失败不会生成本地替代配方，也不会保存。推荐 DeepSeek：接口地址 <code>https://api.deepseek.com</code>，模型 <code>deepseek-chat</code>。</p>
-      <label class="field-label" for="set-endpoint">接口地址</label>
+      <h3>DeepSeek · API 生成</h3>
+      <p class="hint">浏览器直接调用 DeepSeek 的 OpenAI 兼容接口，按 token 计费；配方只存本机，失败不保存。</p>
+      <label class="field-label" for="model-preset">模型</label>
+      <select id="model-preset" class="text-input">
+        <option value="deepseek-reasoner">DeepSeek · deepseek-reasoner（推理）</option>
+        <option value="deepseek-chat">DeepSeek · deepseek-chat（快速）</option>
+        <option value="custom">自定义</option>
+      </select>
+      <label class="field-label" for="set-endpoint">API 地址</label>
       <input id="set-endpoint" class="text-input" type="url" inputmode="url" placeholder="https://api.deepseek.com">
       <label class="field-label" for="set-model">模型名</label>
-      <input id="set-model" class="text-input" type="text" placeholder="deepseek-chat">
-      <label class="field-label" for="set-key">API Key</label>
+      <input id="set-model" class="text-input" type="text" value="deepseek-reasoner">
+      <label class="field-label" for="set-key">DeepSeek API Key</label>
       <div class="key-row">
         <input id="set-key" class="text-input" type="password" autocomplete="off" placeholder="sk-…">
         <button type="button" id="btn-toggle-key" class="ghost small">显示</button>
@@ -147,7 +145,7 @@
       </div>
       <p id="ai-test-result" class="hint" role="status"></p>
       <p class="hint">只发送文字条件和图片备注，图片本身永不上传。</p>
-      <p class="warn-note">API Key 只保存在本机浏览器（localStorage），不加密。共用手机时建议用完清除。</p>
+      <p class="warn-note">API Key 以明文保存在本机浏览器 localStorage，不加密；不要在共用手机上长期保存，换机前清除。</p>
     </div>
 
     <div class="card">
@@ -163,7 +161,7 @@
 
     <div class="card about">
       <h3>关于</h3>
-      <p class="hint">API 生成 · 数据只存本机 · 版本 <span id="app-version">2.0.0+20261201-1426</span></p>
+      <p class="hint">API 生成 · 数据只存本机 · 版本 <span id="app-version">4.0.0</span></p>
     </div>
   </section>
 </main>
@@ -191,6 +189,7 @@
 
 <script src="vendor/fflate.umd.js" defer></script>
 <script src="recipe.js" defer></script>
+<script src="common.js" defer></script>
 <script src="library.js" defer></script>
 <script src="share.js" defer></script>
 <script src="search.js" defer></script>
