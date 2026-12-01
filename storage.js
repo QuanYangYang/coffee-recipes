@@ -177,8 +177,12 @@
   function migrateSettings(s) {
     const out = Object.assign({}, DEFAULT_SETTINGS, s || {});
     delete out.proxyToken;
-    if (!out.endpoint || /workers|qianwenaiapi|dashscope|openai/i.test(out.endpoint)) out.endpoint = DEFAULT_SETTINGS.endpoint;
-    if (!out.model || /qwen|reasoner|deepseek-chat|v4[.-]?1[.-]?flash/i.test(out.model)) out.model = DEFAULT_SETTINGS.model;
+    if (!out.endpoint || /^https?:\/\/(token-plan\.maas\.qianwenaiapi\.com|[^/]+\.workers\.dev|api\.openai\.com|dashscope\.aliyuncs\.com)/i.test(out.endpoint)) {
+      out.endpoint = DEFAULT_SETTINGS.endpoint;
+    }
+    if (!out.model || /^(deepseek-chat|deepseek-reasoner|deepseek-v4[._-]?1[._-]?flash|qwen4-max|qwen3\.8-(max|flash))$/i.test(out.model)) {
+      out.model = DEFAULT_SETTINGS.model;
+    }
     out.provider = 'api';
     return out;
   }

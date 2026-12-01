@@ -187,7 +187,7 @@
     const timeoutMs = options.timeoutMs || (reasoning ? 180000 : 90000);
     const timeout = setTimeout(function () { if (controller) controller.abort(); }, timeoutMs);
     const body = {
-      model: settings.model || 'deepseek-flash',
+      model: model || 'deepseek-flash',
       max_tokens: options.maxTokens || (reasoning ? 8192 : 6000),
       messages: messages
     };
@@ -195,7 +195,7 @@
       body.temperature = options.temperature == null ? 0.4 : options.temperature;
       if (options.jsonMode !== false) body.response_format = { type: 'json_object' };
     } else {
-      if (/deepseek-(flash|v4-pro)/.test(model)) body.reasoning_effort = 'high';
+      if (/deepseek-(flash|v4-pro)/.test(model) && !options.noEffort) body.reasoning_effort = 'high';
       if (options.jsonMode === true) body.response_format = { type: 'json_object' };
     }
     const headers = { 'Content-Type': 'application/json' };
@@ -213,10 +213,13 @@
       if (err && err.name === 'AbortError') throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + ' 秒）。推理模型可能较慢，可减少条件后重试。');
       throw new Error('API 不可达：请检查 DeepSeek 地址、网络或代理设置。');
     }
-    clearTimeout(timeout);
     const text = await res.text();
+    clearTimeout(timeout);
     if (!res.ok) {
       const e = friendlyError(res.status, text);
+      if (res.status === 400 && /reasoning_effort/i.test(text) && !options.noEffort) {
+        return fetchEnvelope(settings, messages, Object.assign({}, options, { noEffort: true }));
+      }
       if (res.status === 400 && /response_format/i.test(text) && options.jsonMode !== false) {
         return fetchEnvelope(settings, messages, Object.assign({}, options, { jsonMode: false }));
       }
